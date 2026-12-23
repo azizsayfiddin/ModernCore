@@ -54,6 +54,7 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
+	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
 	if (m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
@@ -63,6 +64,10 @@ bool D11VertexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	if (FAILED(dev->CreateBuffer(&bd, init.pSysMem ? &init : nullptr, &newBuf)) || !newBuf) return false;
 	m_buf = newBuf;
 	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (parked) {
+		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
+	}
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
@@ -592,6 +597,7 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	bd.CPUAccessFlags = IsDynamic() ? D3D11_CPU_ACCESS_WRITE : 0u;
 	D3D11_SUBRESOURCE_DATA init{};
 	std::vector<uint8_t> initBuf;
+	const bool parked = m_dev && m_dev->m_recentUploads.Take(m_uploadTicket, &m_cpuBuf);
 	if (m_cpuBuf.size() >= m_desc.Size) {
 		initBuf = m_cpuBuf;
 		if (initBuf.size() < bd.ByteWidth) initBuf.resize(bd.ByteWidth, 0u);
@@ -603,6 +609,10 @@ bool D11IndexBuffer9::RebuildForNewDevice(ID3D11Device *dev)
 	m_buf = newBuf;
 	m_gpuStart = m_gpuEnd = 0u;
 	if (!IsDynamic() && init.pSysMem) m_everUploaded = true;
+	if (parked) {
+		m_uploadTicket = m_dev->m_recentUploads.Store(m_cpuBuf);
+		if (!m_uploadTicket) std::vector<uint8_t>().swap(m_cpuBuf);
+	}
 	m_cpuDirty = !m_cpuBuf.empty() && IsDynamic();
 	return true;
 }
