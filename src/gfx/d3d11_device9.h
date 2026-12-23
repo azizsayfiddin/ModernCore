@@ -728,6 +728,7 @@ private:
 	void                     *m_lastPluginReset    = nullptr;
 	void                     *m_lastPluginEndScene = nullptr;
 	DeviceDispatch            m_resetDispatch{}, m_presentDispatch{}; // [SimThread]
+	bool                      m_resetFailed = false; // [SimThread] The device is unusable until a Reset succeeds.
 	uint32_t                  m_endSceneInternalSeq = 0;
 	RetainedCallbackFn        m_retainedFlushFn        = nullptr;
 	RetainedCallbackFn        m_retainedFlushIfTransFn = nullptr;
