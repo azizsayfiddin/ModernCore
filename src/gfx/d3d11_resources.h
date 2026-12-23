@@ -641,6 +641,8 @@ public:
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
 	ID3D11ShaderResourceView *Srv() const { return m_srv; }
 	D11Surface9              *Surface(UINT face, UINT level) const { const UINT idx = face * m_levels + level; return (face < 6u && idx < m_surfs.size()) ? m_surfs[idx] : nullptr; }
+	// Unchecked, a level past the end lands on the next face.
+	D11Surface9              *AccessibleSurface(D3DCUBEMAP_FACES face, UINT level) const { return level < m_levels ? Surface(static_cast<UINT>(face), level) : nullptr; }
 	UINT                      Edge() const { return m_edge; }
 	UINT                      Levels() const { return m_levels; }
 	D3DFORMAT                 Format() const { return m_fmt; }

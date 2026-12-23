@@ -1396,25 +1396,23 @@ HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetLevelDesc(UINT Level, D3DSURFACE_D
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::GetCubeMapSurface(D3DCUBEMAP_FACES Face, UINT Level, IDirect3DSurface9 **pp)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size() || !pp) return D3DERR_INVALIDCALL;
-	*pp = m_surfs[idx];
-	m_surfs[idx]->AddRef();
+	D11Surface9 *s = pp ? AccessibleSurface(Face, Level) : nullptr;
+	if (!s) return D3DERR_INVALIDCALL;
+	*pp = s;
+	s->AddRef();
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::LockRect(D3DCUBEMAP_FACES Face, UINT Level, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[idx]->LockRect(pLockedRect, pRect, Flags);
+	D11Surface9 *s = AccessibleSurface(Face, Level);
+	return s ? s->LockRect(pLockedRect, pRect, Flags) : D3DERR_INVALIDCALL;
 }
 
 HRESULT STDMETHODCALLTYPE D11CubeTexture9::UnlockRect(D3DCUBEMAP_FACES Face, UINT Level)
 {
-	const UINT idx = static_cast<UINT>(Face) * m_levels + Level;
-	if (idx >= m_surfs.size()) return D3DERR_INVALIDCALL;
-	return m_surfs[idx]->UnlockRect();
+	D11Surface9 *s = AccessibleSurface(Face, Level);
+	return s ? s->UnlockRect() : D3DERR_INVALIDCALL;
 }
 
 } // namespace mc::gfx
