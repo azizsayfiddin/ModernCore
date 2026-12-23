@@ -22,6 +22,8 @@
 
 namespace {
 unsigned warnings = 0, idleCalls = 0, eventCalls = 0;
+void *lastAudioEngine = nullptr;
+unsigned audioCalls = 0;
 char lastWarning[512]{};
 void CaptureWarning(const char *fmt, ...)
 {
@@ -33,6 +35,7 @@ void CaptureWarning(const char *fmt, ...)
 }
 void __cdecl Idle(void *) { ++idleCalls; }
 void __cdecl Event() { ++eventCalls; }
+void __fastcall Audio(void *engine, void *) { lastAudioEngine = engine; ++audioCalls; }
 
 BOOL ProtectTestSite(void *, size_t, DWORD, DWORD *old)
 {
@@ -93,6 +96,28 @@ int main()
 	check(InstallIdleHook(address) && g_idleChainLen == kMaxChain - 2 &&
 	      g_idleChain[0] == &Idle && target() == reinterpret_cast<uintptr_t>(&HookedIdle),
 	      "FAIL: full chain rejected a known idle delegate");
+
+	uint8_t audio[] = {0xB9u, 0x90u, 0xBCu, 0xB6u, 0x01u, 0xE8u, 0u, 0u, 0u, 0u};
+	const uintptr_t audioSite = reinterpret_cast<uintptr_t>(audio + 5);
+	const uintptr_t audioTarget = reinterpret_cast<uintptr_t>(&Audio);
+	const uint32_t audioRel = audioTarget - (audioSite + 5u);
+	memcpy(audio + 6, &audioRel, sizeof(audioRel));
+	check(!InstallIdleAudioObserver(audioSite) && ReadRel32Target(audioSite, 0xE8) == audioTarget,
+	      "FAIL: audio observer accepted a mismatched call site");
+	audio[4] = 0;
+	const bool observed = InstallIdleAudioObserver(audioSite);
+	check(observed && InstallIdleAudioObserver(audioSite) &&
+	      ReadRel32Target(audioSite, 0xE8) == reinterpret_cast<uintptr_t>(&ObserveIdleAudioService),
+	      "FAIL: audio observer did not chain the existing callback exactly once");
+	if (observed) {
+		g_inHookedIdle = 1;
+		g_lastAudioServiceQpc = 0;
+		const auto observer = reinterpret_cast<decltype(&Audio)>(ReadRel32Target(audioSite, 0xE8));
+		const int64_t before = QpcNow();
+		observer(audio, nullptr);
+		check(audioCalls == 1 && lastAudioEngine == audio && g_lastAudioServiceQpc >= before && g_lastAudioServiceQpc <= QpcNow(),
+		      "FAIL: native audio was not forwarded and timestamped during Idle");
+	}
 	if (ok) puts("PASS: both full chains warn once and preserve active delegates");
 	return ok ? 0 : 1;
 }

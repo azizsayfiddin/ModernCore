@@ -282,11 +282,13 @@ void __cdecl HkWorldProcess()
 		if (g_origWorldProcess) g_origWorldProcess();
 	} __finally {
 		g_inWorldProcess = false;
-		if (!inSub) {
+		const bool trace = g_manualTrace.load(std::memory_order_relaxed);
+		if (!inSub || trace) {
 			const int64_t nowQpc   = QpcNow();
 			const int64_t worldDur = nowQpc - g_worldStartQpc;
-			if (g_manualTrace.load(std::memory_order_relaxed)) g_tickTimers.Add(TickActivity::World, worldDur);
-			if ((g_ctrlOverBudget || g_colOverBudget || g_shiftOverBudget) && worldDur >= (g_qpcFreq * 5500LL) / 1000000LL)
+			if (trace) g_tickTimers.Add(inSub ? TickActivity::SubtickWorld : TickActivity::World, worldDur);
+			if (!inSub && (g_ctrlOverBudget || g_colOverBudget || g_shiftOverBudget) &&
+			    worldDur >= (g_qpcFreq * 5500LL) / 1000000LL)
 				g_clampedGraceUntilQpc = nowQpc + (g_qpcFreq * 300LL) / 1000LL;
 		}
 	}

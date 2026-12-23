@@ -33,6 +33,7 @@ struct SimRunResult {
 	int      fullFrames      = 0;
 	int      subTicks        = 0;
 	int      audioCalls      = 0;
+	int      earlySubtickAudioCalls = 0;
 	double   avgSimHz        = 0.0;
 	double   avgPedHz        = 0.0;
 	double   maxSimDtMs      = 0.0;
@@ -43,7 +44,8 @@ struct SimRunResult {
 // Deterministic 1-second simulation of HookedIdle() pacing with real QPC=10MHz units
 // and the exact PacerWaitUntil() fineWake (minSleep=1000us, spinGuard=600us) invariant.
 SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t origIdleUs, int64_t subTickBaseUs,
-                                 int64_t audioCostUs, bool fineWake = true, int64_t durationUs = 1000000LL)
+                                 int64_t audioCostUs, bool fineWake = true, int64_t durationUs = 1000000LL,
+                                 int64_t nativeAudioOffsetUs = 0)
 {
 	constexpr int64_t kQpcFreq         = 10000000LL; // 10 ticks per us
 	constexpr int64_t kMinSafeUs       = 1015LL;
@@ -64,10 +66,12 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 	int64_t lastFullDurQpc  = 0;
 	int64_t emaSubDurQpc    = 0;
 	int64_t lastAudioQpc    = 0;
+	int64_t lastNativeAudioQpc = 0;
 	int64_t kernelSleepQpc  = 0;
 	int64_t busySpinQpc     = 0;
 	int     simTicksSinceR  = 0;
 	uint8_t heavySubProbe   = 0u;
+	bool overduePlayerWindow = false;
 	SimRunResult res{};
 
 	while (nowQpc < endQpc) {
@@ -77,7 +81,7 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 		}
 		const auto step = mc::sim::DecideSubtickStep(
 			nowQpc, nextSimQpc, nextRenderQpc, lastTimerQpc, minSafeTicks,
-			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks);
+			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks, overduePlayerWindow);
 
 		if (step.waitTargetQpc > nowQpc) {
 			const int64_t rem = step.waitTargetQpc - nowQpc;
@@ -99,7 +103,8 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 			}
 			lastFullStart = tStart;
 			lastTimerQpc  = tStart;
-			lastAudioQpc  = tStart; // origIdle() always runs CAudioEngine::Service()
+			lastNativeAudioQpc = tStart + nativeAudioOffsetUs * (kQpcFreq / 1000000LL);
+			lastAudioQpc = lastNativeAudioQpc;
 			++res.audioCalls;
 			simTicksSinceR = 0;
 
@@ -108,7 +113,7 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 			lastFullDurQpc = tEnd - tStart;
 			++res.fullFrames;
 
-			mc::sim::AdvanceSubtickAfterFullIdle(
+			overduePlayerWindow = mc::sim::AdvanceSubtickAfterFullIdle(
 				true, pedTickHz, simHz, simHz, kQpcFreq,
 				tStart, tEnd, lastFullDurQpc, simInterval, renderInterval, gridInterval,
 				minSafeTicks, renderHeadroom, emaSubDurQpc, heavySubProbe,
@@ -117,8 +122,11 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 			const int64_t simStart = nowQpc;
 			lastTimerQpc = simStart;
 			int64_t durUs = subTickBaseUs;
-			if (mc::sim::ShouldRunSubtickAudioService(simStart, lastAudioQpc, kQpcFreq)) {
-				lastAudioQpc = simStart;
+			const int64_t audioQpc = simStart + durUs * (kQpcFreq / 1000000LL);
+			if (mc::sim::ShouldRunSubtickAudioService(audioQpc, lastAudioQpc, kQpcFreq)) {
+				if (!mc::sim::ShouldRunSubtickAudioService(audioQpc, lastNativeAudioQpc, kQpcFreq))
+					++res.earlySubtickAudioCalls;
+				lastAudioQpc = audioQpc;
 				++res.audioCalls;
 				durUs += audioCostUs;
 			}
@@ -150,6 +158,19 @@ void TestPedTick500AudioStorm()
 	      "PedTick=500 fast PC SimHz drift: got %.1f Hz (expected ~100 Hz)", r.avgSimHz);
 	Check(r.avgPedHz >= 450.0,
 	      "PedTick=500 fast PC must still deliver high ped tickrate: got %.1f Hz", r.avgPedHz);
+}
+
+void TestIssue259AudioAfterLateGameProcessing()
+{
+	// Idle services audio after game processing. Render and the next short player step can end inside its 9 ms floor.
+	const auto late = SimulateSubtickLoop(100u, 100u, 18000LL, 3200LL, 600LL, true, 1000000LL, 14100LL);
+	std::printf("#259 late audio fixture: world=%d player=%d audio=%d extra-before-9ms=%d\n",
+	            late.fullFrames, late.subTicks, late.audioCalls, late.earlySubtickAudioCalls);
+	Check(late.earlySubtickAudioCalls == 0 && late.subTicks >= 40 && late.audioCalls == late.fullFrames,
+	      "#259 late native audio was repeated early, or player physics was dropped");
+	const auto longScene = SimulateSubtickLoop(100u, 100u, 18000LL, 3200LL, 600LL, true, 1000000LL, 4000LL);
+	Check(!longScene.earlySubtickAudioCalls && longScene.audioCalls > longScene.fullFrames,
+	      "#259 a long render still needs audio service after the minimum interval");
 }
 
 void TestPedTick500MidRangeRenderBudgetAndSleep()
@@ -205,13 +226,25 @@ void TestNoEmptyCpuBoundWindow()
 	uint8_t probe = 0;
 	int64_t nextFull = 0, nextSim = 0;
 	for (int64_t ema = 19999; ema <= 20001; ++ema) {
-		mc::sim::AdvanceSubtickAfterFullIdle(true, 500, 100, 100, 10000000,
+		const bool late = mc::sim::AdvanceSubtickAfterFullIdle(true, 500, 100, 100, 10000000,
 			100000, 230000, 130000, 20000, 100000, 20000, 10150, 3500, ema, probe, nextFull, nextSim);
 		const auto d = mc::sim::DecideSubtickStep(230000, nextSim, nextFull, 229000,
-			10150, 20000, 100000, ema, 3500, 0, 7);
+			10150, 20000, 100000, ema, 3500, 0, 7, late);
 		Check(d.dueForRender == (ema >= 20000), "wrong deadline decision for EMA %lld", ema);
 		Check(d.waitTargetQpc == (ema < 20000 ? 240150 : 239150), "timer guard or empty wait for EMA %lld", ema);
 	}
+}
+
+void TestIssue259OverdueCrowdWindow()
+{
+	// Match the report's 100/300 Hz settings and a CPU-bound crowd with one fitting player step.
+	const auto r = SimulateSubtickLoop(100u, 300u, 13200LL, 1880LL, 0LL, true);
+	std::printf("#259 crowd pacing fixture: world=%.1f Hz ped=%.1f Hz kernelSleep=%.1f ms/s\n",
+	            r.avgSimHz, r.avgPedHz, r.kernelSleepMs);
+	// The measurement can end after the last world tick and before its player step.
+	Check(r.avgSimHz >= 61.0 && r.subTicks >= r.fullFrames - 1 && r.subTicks <= r.fullFrames,
+	      "#259 unused player-window time slowed world ticks or dropped a fitting player step");
+	Check(r.kernelSleepMs < 55.0, "#259 overdue world spent %.1f ms/s in kernel sleep", r.kernelSleepMs);
 }
 
 void TestPedTick100AndCbugInvariantsPreserved()
@@ -351,9 +384,11 @@ void TestIssues222_224_225Regressions()
 int main()
 {
 	TestPedTick500AudioStorm();
+	TestIssue259AudioAfterLateGameProcessing();
 	TestPedTick500MidRangeRenderBudgetAndSleep();
 	TestPedTick500CpuBoundNoCollapse();
 	TestNoEmptyCpuBoundWindow();
+	TestIssue259OverdueCrowdWindow();
 	TestPedTick100AndCbugInvariantsPreserved();
 	TestAmazingCrowdLightweightSubtickAndRwxCache();
 	TestIssues222_224_225Regressions();

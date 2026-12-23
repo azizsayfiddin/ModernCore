@@ -111,7 +111,8 @@ def join_suffix(report, ticks, total, name):
         return {"status": "incomplete"}
     allowed = ("world", "pre_render", "hud", "subtick", "sync", "submit", "main_pause", "game_event", "pads",
                "shader_hit", "shader_miss", "vb", "ib", "failed", "before_copy", "vehicle_step_mm", "cut_mask",
-               "move_x", "move_y", "input_mask", "shader_key", "shader_max", "cf_mode", "cf_r", "cf_g", "cf_b")
+               "move_x", "move_y", "input_mask", "shader_key", "shader_max", "cf_mode", "cf_r", "cf_g", "cf_b",
+               "remote_peds", "remote_peds_full", "subtick_world", "subtick_audio")
     try:
         parsed = []
         if name == "drive":
@@ -236,7 +237,7 @@ def diagnostics(report):
             result["map_texture_reserve"] = dict(candidates=candidates, **counts)
     incident_fields = ("frame seq syncUs submitUs pauseUs worldUs preUs hudUs subUs eventUs padsUs shaderKey "
                        "shaderMaxUs hitUs missUs vb ib failed skin bones empty pass target rtAgeMs returnAgeMs "
-                       "acceptedAgeMs frameLo31 replay")
+                       "acceptedAgeMs frameLo31 replay remotePedsUs remotePedsFullUs subtickWorldUs subtickAudioUs")
     result["incidents"] = [numbers(line, incident_fields)
                            for line in re.findall(r"^\[MC_INCIDENT (.*)\]$", report, re.M)[:10]]
     readback_phases = re.findall(r"^\[MC_READBACK_PHASES (.*)\]$", report, re.M)[:10]
@@ -278,7 +279,8 @@ def diagnostics(report):
                 current["reads"] = numbers(line, "surface vb ib failed untimedMap totalMs beforeCopyMs mapMs")
             if line.startswith("  mean "):
                 current["mean"] = numbers(line, "rigid skin bones pass im3d worldText")
-            op = re.match(r"  op=(world|preRender|hud|subtick|sync|submit|mainPause|gameEvent|pads|shaderHit|shaderMiss) ", line)
+            op = re.match(r"  op=(world|preRender|hud|subtick|sync|submit|mainPause|gameEvent|pads|shaderHit|shaderMiss|"
+                          r"remotePeds|remotePedsFull|subtickWorld|subtickAudio) ", line)
             if op:
                 current.setdefault("operations", {})[op[1]] = numbers(line, "calls totalUs worstTickUs frame seq meanUsPerTick")
     return result

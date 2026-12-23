@@ -33,13 +33,16 @@ class InspectTests(unittest.TestCase):
                 "[MC_TIMING_V1 units=ms]\n"
                 "[MC_SIM class=over ticks=123 valid=120 gameMs=11.1 sceneMs=4.0]\n"
                 "  op=sync calls=7 totalUs=12000 worstTickUs=5100 frame=4 seq=5\n"
+                "  op=remotePedsFull calls=1 totalUs=642 worstTickUs=642 frame=180 seq=7\n"
                 "  op=private calls=1\n[/MC_TIMING_V1]\n"
-                "[MC_CPU sampler=ok samples=322 failed=0]\n[MC_INCIDENT frame=180 seq=7 syncUs=73000 private=6410]\n")
+                "[MC_CPU sampler=ok samples=322 failed=0]\n"
+                "[MC_INCIDENT frame=180 seq=7 syncUs=73000 remotePedsFullUs=642 private=6410]\n")
         parsed = report.summarize(text)["diagnostics"]
         self.assertEqual(parsed["render"]["low1"], 81.0)
         self.assertEqual(parsed["sim_groups"]["over"]["operations"]["sync"]["worstTickUs"], 5100)
+        self.assertEqual(parsed["sim_groups"]["over"]["operations"]["remotePedsFull"]["worstTickUs"], 642)
         self.assertEqual(parsed["cpu"]["sampler"], "ok")
-        self.assertEqual(parsed["incidents"], [{"frame": 180, "seq": 7, "syncUs": 73000}])
+        self.assertEqual(parsed["incidents"], [{"frame": 180, "seq": 7, "syncUs": 73000, "remotePedsFullUs": 642}])
         self.assertNotIn("private", str(parsed))
         self.assertNotIn("sim_groups", report.summarize(text.split("[/MC_TIMING_V1]")[0])["diagnostics"])
 
@@ -52,11 +55,14 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(report.trace_summary(data)["status"], "incomplete")
         parsed = report.trace_summary(data + "[/MC_TRACE_V1]")
         detail = ("\n[MC_ACTIVITY_V1 kept=1 omitted=2 times=us]\n"
-                  "frame,seq,world,sync,hud,private\n44,53,2500,9900,200,8900\n[/MC_ACTIVITY_V1]\n")
+                  "frame,seq,world,sync,hud,private,remote_peds,remote_peds_full,subtick_world\n"
+                  "44,53,2500,9900,200,8900,0,642,1740\n[/MC_ACTIVITY_V1]\n")
         joined = report.trace_summary(data + "[/MC_TRACE_V1]" + detail, 0.078)
         self.assertEqual(joined["slowest"][0]["activity"]["sync"], 9900)
         self.assertNotIn("private", str(joined))
         self.assertEqual(joined["within_50ms"][0]["activity"]["world"], 2500)
+        self.assertEqual(joined["within_50ms"][0]["activity"]["remote_peds_full"], 642)
+        self.assertEqual(joined["within_50ms"][0]["activity"]["subtick_world"], 1740)
         for broken in (detail.replace("44,53,", "44,51,"), detail[:-5], detail.replace("9900", "oops")):
             bad = report.trace_summary(data + "[/MC_TRACE_V1]" + broken)
             self.assertNotIn("activity", bad["slowest"][0])

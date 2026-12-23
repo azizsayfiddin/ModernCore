@@ -80,14 +80,16 @@ struct DebugBreakdown {
 		sprintf_s(line, "[MC_INCIDENT frame=%llu seq=%u syncUs=%u submitUs=%u pauseUs=%u worldUs=%u preUs=%u "
 		          "hudUs=%u subUs=%u eventUs=%u padsUs=%u shaderKey=%llu shaderMaxUs=%u hitUs=%u missUs=%u "
 		          "vb=%u ib=%u failed=%u skin=%u bones=%u empty=%u pass=%u target=%u rtAgeMs=%d "
-		          "returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d]\n",
+		          "returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d remotePedsUs=%u remotePedsFullUs=%u subtickWorldUs=%u subtickAudioUs=%u]\n",
 		          static_cast<unsigned long long>(s.frameId), s.frameSeq, a.us[TickActivity::Sync],
 		          a.us[TickActivity::Submit], a.us[TickActivity::MainPause], a.us[TickActivity::World],
 		          a.us[TickActivity::PreRender], a.us[TickActivity::Hud], a.us[TickActivity::Subtick],
 		          a.us[TickActivity::GameEvent], a.us[TickActivity::Pads], static_cast<unsigned long long>(a.shaderKey),
 		          a.shaderMaxUs, a.us[TickActivity::ShaderHit], a.us[TickActivity::ShaderMiss], s.readbacks.vertex,
 		          s.readbacks.index, s.readbacks.failed, s.skinned, s.skin.bones, s.skin.empty, s.pass, s.targetHz,
-		          p.renderAge, p.attemptAge, p.acceptedAge, p.acceptedFrame, p.replay);
+		          p.renderAge, p.attemptAge, p.acceptedAge, p.acceptedFrame, p.replay,
+		          a.us[TickActivity::RemotePeds], a.us[TickActivity::RemotePedsFull], a.us[TickActivity::SubtickWorld],
+		          a.us[TickActivity::SubtickAudio]);
 		out += line;
 		if (!s.readbacks.submitTimed) return;
 		using Phase = ReadbackPhaseTicks;
@@ -105,7 +107,7 @@ struct DebugBreakdown {
 		static constexpr const char *classes[] = {"within", "over", "uncapped", "gap"};
 		static constexpr const char *ops[] = {
 			"world", "preRender", "hud", "subtick", "sync", "submit", "mainPause", "gameEvent", "pads",
-			"shaderHit", "shaderMiss"
+			"shaderHit", "shaderMiss", "remotePeds", "remotePedsFull", "subtickWorld", "subtickAudio"
 		};
 		static_assert(sizeof(ops) / sizeof(*ops) == TickActivity::Count);
 		out += "\n[MC_TIMING_V1 units=ms classBy=nonPaceWall phaseMean=validOnly operations=inclusive]\n";

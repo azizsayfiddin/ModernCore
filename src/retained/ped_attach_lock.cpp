@@ -5,6 +5,7 @@
 #include "retained/motion_tracker.h"
 
 #include "core/config.h"
+#include "core/debug_activity.h"
 #include "core/gta_addrs.h"
 #include "core/log.h"
 #include "core/patch.h"
@@ -356,99 +357,92 @@ bool ExtractPedHierarchy(const uint8_t *ped, const rw::RpHAnimHierarchy *&outHie
 	return false;
 }
 
-void SampleRemotePedsSeh(uint64_t frameId)
+void SampleRemotePedPool(const GtaPool &pedPool, const uint8_t *localPed, uint64_t frameId)
 {
-	__try {
-		const GtaPool *pedPool = (g_pedPoolVerified && g_pedPoolAddr && g_pedStride > 0)
-			? *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr) : nullptr;
-		if (!pedPool || !pedPool->objects || !pedPool->flags || pedPool->size <= 0 || pedPool->size > 65536) return;
-		const uint8_t *localPed = GetLocalPlayerPed();
-		auto fnGetLtm = reinterpret_cast<RwFrameGetLtmFn>(gta::kRwFrameGetLtm);
-		BonePose tmpBones[kMaxRemoteBones]{};
+	auto fnGetLtm = reinterpret_cast<RwFrameGetLtmFn>(gta::kRwFrameGetLtm);
+	BonePose tmpBones[kMaxRemoteBones]{};
 
-		for (int i = 0; i < pedPool->size; ++i) {
-			if (pedPool->flags[i] < 0) continue;
-			const uint8_t *ped = pedPool->objects + static_cast<size_t>(i) * static_cast<size_t>(g_pedStride);
-			if (ped == localPed) continue;
+	// Once all slots belong to this frame, later peds cannot contribute a pose.
+	for (int i = 0; i < pedPool.size && g_activeCount < kMaxRemotePeds; ++i) {
+		if (pedPool.flags[i] < 0) continue;
+		const uint8_t *ped = pedPool.objects + static_cast<size_t>(i) * static_cast<size_t>(g_pedStride);
+		if (ped == localPed) continue;
 
-			const rw::RpHAnimHierarchy *hier = nullptr;
-			const rw::RwFrame *atmFr = nullptr;
-			rw::RwMatrix atmLtm{};
-			if (!ExtractPedHierarchy(ped, hier, atmFr, atmLtm)) continue;
+		const rw::RpHAnimHierarchy *hier = nullptr;
+		const rw::RwFrame *atmFr = nullptr;
+		rw::RwMatrix atmLtm{};
+		if (!ExtractPedHierarchy(ped, hier, atmFr, atmLtm)) continue;
 
-			const uint32_t nBones = static_cast<uint32_t>(hier->numNodes);
-			const bool noMats = (hier->flags & rw::kHAnimNoMatrices) != 0;
-			const bool localSpace = !noMats && ((hier->flags & rw::kHAnimLocalSpaceMat) != 0);
-			if (noMats) {
-				if (!hier->pNodeInfo || reinterpret_cast<uintptr_t>(hier->pNodeInfo) < 0x10000u) continue;
-				for (uint32_t b = 0; b < nBones; ++b) {
-					rw::RwFrame *nf = hier->pNodeInfo[b].pFrame;
-					const rw::RwMatrix *ltm = (nf && reinterpret_cast<uintptr_t>(nf) >= 0x10000u)
-						? (rw::IsFrameLtmClean(nf) ? &nf->ltm : fnGetLtm(nf))
-						: &atmLtm;
-					ExtractNodePose(ltm ? *ltm : atmLtm, tmpBones[b]);
-				}
-			} else {
-				if (!hier->pMatrixArray || reinterpret_cast<uintptr_t>(hier->pMatrixArray) < 0x10000u) continue;
-				for (uint32_t b = 0; b < nBones; ++b) {
-					rw::RwMatrix nodeWorld{};
-					if (localSpace) MulRwMatrix(hier->pMatrixArray[b], atmLtm, nodeWorld);
-					else            nodeWorld = hier->pMatrixArray[b];
-					ExtractNodePose(nodeWorld, tmpBones[b]);
-				}
-			}
-
-			uint16_t slot = 0u;
-			RemotePedEntry *pe = FindOrAllocPed(reinterpret_cast<uintptr_t>(ped), slot);
-			if (!pe) continue;
-
-			const uintptr_t hKey = reinterpret_cast<uintptr_t>(hier);
-			const bool cont = (pe->lastFrame + 1u == frameId && pe->boneCount == nBones && pe->hierKey == hKey);
-			if (cont) {
-				memcpy(pe->prevBones, pe->currBones, nBones * sizeof(BonePose));
-				pe->hasPrev = true;
-			} else {
-				pe->hasPrev = false;
-				memset(pe->prevCarry, 0, nBones * sizeof(BoneCarry));
-			}
-			memcpy(pe->currBones, tmpBones, nBones * sizeof(BonePose));
-			pe->hierKey   = hKey;
-			pe->rootFrame = reinterpret_cast<uintptr_t>((atmFr->root && reinterpret_cast<uintptr_t>(atmFr->root) >= 0x10000u) ? atmFr->root : atmFr);
-			pe->lastFrame = frameId;
-			pe->boneCount = nBones;
-			pe->rootPos[0] = tmpBones[0].pos[0];
-			pe->rootPos[1] = tmpBones[0].pos[1];
-			pe->rootPos[2] = tmpBones[0].pos[2];
-
+		const uint32_t nBones = static_cast<uint32_t>(hier->numNodes);
+		const bool noMats = (hier->flags & rw::kHAnimNoMatrices) != 0;
+		const bool localSpace = !noMats && ((hier->flags & rw::kHAnimLocalSpaceMat) != 0);
+		if (noMats) {
+			if (!hier->pNodeInfo || reinterpret_cast<uintptr_t>(hier->pNodeInfo) < 0x10000u) continue;
 			for (uint32_t b = 0; b < nBones; ++b) {
-				if (pe->hasPrev && pe->prevBones[b].flipped == pe->currBones[b].flipped) {
-					const float ndx = pe->prevBones[b].pos[0] - pe->currBones[b].pos[0];
-					const float ndy = pe->prevBones[b].pos[1] - pe->currBones[b].pos[1];
-					const float ndz = pe->prevBones[b].pos[2] - pe->currBones[b].pos[2];
-					const float bd2 = ndx * ndx + ndy * ndy + ndz * ndz;
-					float bq[4]{};
-					QuatMulConjB(pe->prevBones[b].quat, pe->currBones[b].quat, bq);
-					// Exact same validity threshold as PedSkinBatcher::SolveBoneJobsRange (ped_skin_batch.cpp:761).
-					if (bd2 <= MotionTracker::Instance().FrameMaxDistSq() && bq[3] >= 0.258f && (bd2 > 1e-8f || bq[3] < 0.9999995f)) {
-						pe->rawNegDelta[b][0] = ndx;
-						pe->rawNegDelta[b][1] = ndy;
-						pe->rawNegDelta[b][2] = ndz;
-						memcpy(pe->rawBackQuat[b], bq, 16u);
-						pe->rawValid[b] = 1u;
-						continue;
-					}
-				}
-				pe->rawNegDelta[b][0] = pe->rawNegDelta[b][1] = pe->rawNegDelta[b][2] = 0.0f;
-				pe->rawBackQuat[b][0] = pe->rawBackQuat[b][1] = pe->rawBackQuat[b][2] = 0.0f;
-				pe->rawBackQuat[b][3] = 1.0f;
-				pe->rawValid[b]       = 0u;
+				rw::RwFrame *nf = hier->pNodeInfo[b].pFrame;
+				const rw::RwMatrix *ltm = (nf && reinterpret_cast<uintptr_t>(nf) >= 0x10000u)
+					? (rw::IsFrameLtmClean(nf) ? &nf->ltm : fnGetLtm(nf))
+					: &atmLtm;
+				ExtractNodePose(ltm ? *ltm : atmLtm, tmpBones[b]);
 			}
-
-			if (g_activeCount < kMaxRemotePeds)
-				g_activeSlots[g_activeCount++] = slot;
-			InsertGrid(slot, pe->rootPos[0], pe->rootPos[1], pe->rootPos[2]);
+		} else {
+			if (!hier->pMatrixArray || reinterpret_cast<uintptr_t>(hier->pMatrixArray) < 0x10000u) continue;
+			for (uint32_t b = 0; b < nBones; ++b) {
+				rw::RwMatrix nodeWorld{};
+				if (localSpace) MulRwMatrix(hier->pMatrixArray[b], atmLtm, nodeWorld);
+				else            nodeWorld = hier->pMatrixArray[b];
+				ExtractNodePose(nodeWorld, tmpBones[b]);
+			}
 		}
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+
+		uint16_t slot = 0u;
+		RemotePedEntry *pe = FindOrAllocPed(reinterpret_cast<uintptr_t>(ped), slot);
+		if (!pe) continue;
+
+		const uintptr_t hKey = reinterpret_cast<uintptr_t>(hier);
+		const bool cont = (pe->lastFrame + 1u == frameId && pe->boneCount == nBones && pe->hierKey == hKey);
+		if (cont) {
+			memcpy(pe->prevBones, pe->currBones, nBones * sizeof(BonePose));
+			pe->hasPrev = true;
+		} else {
+			pe->hasPrev = false;
+			memset(pe->prevCarry, 0, nBones * sizeof(BoneCarry));
+		}
+		memcpy(pe->currBones, tmpBones, nBones * sizeof(BonePose));
+		pe->hierKey   = hKey;
+		pe->rootFrame = reinterpret_cast<uintptr_t>((atmFr->root && reinterpret_cast<uintptr_t>(atmFr->root) >= 0x10000u) ? atmFr->root : atmFr);
+		pe->lastFrame = frameId;
+		pe->boneCount = nBones;
+		pe->rootPos[0] = tmpBones[0].pos[0];
+		pe->rootPos[1] = tmpBones[0].pos[1];
+		pe->rootPos[2] = tmpBones[0].pos[2];
+
+		for (uint32_t b = 0; b < nBones; ++b) {
+			if (pe->hasPrev && pe->prevBones[b].flipped == pe->currBones[b].flipped) {
+				const float ndx = pe->prevBones[b].pos[0] - pe->currBones[b].pos[0];
+				const float ndy = pe->prevBones[b].pos[1] - pe->currBones[b].pos[1];
+				const float ndz = pe->prevBones[b].pos[2] - pe->currBones[b].pos[2];
+				const float bd2 = ndx * ndx + ndy * ndy + ndz * ndz;
+				float bq[4]{};
+				QuatMulConjB(pe->prevBones[b].quat, pe->currBones[b].quat, bq);
+				// Exact same validity threshold as PedSkinBatcher::SolveBoneJobsRange (ped_skin_batch.cpp:761).
+				if (bd2 <= MotionTracker::Instance().FrameMaxDistSq() && bq[3] >= 0.258f && (bd2 > 1e-8f || bq[3] < 0.9999995f)) {
+					pe->rawNegDelta[b][0] = ndx;
+					pe->rawNegDelta[b][1] = ndy;
+					pe->rawNegDelta[b][2] = ndz;
+					memcpy(pe->rawBackQuat[b], bq, 16u);
+					pe->rawValid[b] = 1u;
+					continue;
+				}
+			}
+			pe->rawNegDelta[b][0] = pe->rawNegDelta[b][1] = pe->rawNegDelta[b][2] = 0.0f;
+			pe->rawBackQuat[b][0] = pe->rawBackQuat[b][1] = pe->rawBackQuat[b][2] = 0.0f;
+			pe->rawBackQuat[b][3] = 1.0f;
+			pe->rawValid[b]       = 0u;
+		}
+
+		g_activeSlots[g_activeCount++] = slot;
+		InsertGrid(slot, pe->rootPos[0], pe->rootPos[1], pe->rootPos[2]);
 	}
 }
 
@@ -662,7 +656,16 @@ void PedAttachLock::SampleRemotePeds(uint64_t frameId)
 	g_curFrameId  = frameId;
 	g_activeCount = 0u;
 	ResetGrid();
-	SampleRemotePedsSeh(frameId);
+	const int64_t start = StartDebugTimer();
+	__try {
+		const GtaPool *pedPool = (g_pedPoolVerified && g_pedPoolAddr && g_pedStride > 0)
+			? *reinterpret_cast<GtaPool *const *>(g_pedPoolAddr) : nullptr;
+		if (pedPool && pedPool->objects && pedPool->flags && pedPool->size > 0 && pedPool->size <= 65536)
+			SampleRemotePedPool(*pedPool, GetLocalPlayerPed(), frameId);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+	if (start)
+		EndDebugTimer(g_activeCount == kMaxRemotePeds ? TickActivity::RemotePedsFull : TickActivity::RemotePeds, start);
 }
 
 void PedAttachLock::RescueCulledAttachedObjects(uint64_t frameId)

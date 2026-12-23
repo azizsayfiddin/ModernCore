@@ -252,12 +252,13 @@ SimRunResult SimulateSubtick(uint32_t simHz, uint32_t effPedHz, int64_t origIdle
 	int64_t lastFullDurQpc = 0, emaSubDurQpc = 0, kernelSleepQpc = 0;
 	int simTicksSinceR = 0;
 	uint8_t heavySubProbe = 0u;
+	bool overduePlayerWindow = false;
 	SimRunResult res{};
 
 	while (nowQpc < endQpc) {
 		const auto step = mc::sim::DecideSubtickStep(
 			nowQpc, nextSimQpc, nextRenderQpc, lastTimerQpc, minSafeTicks,
-			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks);
+			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks, overduePlayerWindow);
 		if (step.waitTargetQpc > nowQpc) {
 			const int64_t rem = step.waitTargetQpc - nowQpc;
 			const auto plan = mc::sim::ComputePacerWaitPlan(rem, kQpcFreq, true);
@@ -272,7 +273,7 @@ SimRunResult SimulateSubtick(uint32_t simHz, uint32_t effPedHz, int64_t origIdle
 			const int64_t tEnd = nowQpc;
 			lastFullDurQpc = tEnd - tStart;
 			++res.fullFrames;
-			mc::sim::AdvanceSubtickAfterFullIdle(
+			overduePlayerWindow = mc::sim::AdvanceSubtickAfterFullIdle(
 				true, effPedHz, simHz, simHz, kQpcFreq,
 				tStart, tEnd, lastFullDurQpc, simInterval, renderInterval, gridInterval,
 				minSafeTicks, renderHeadroom, emaSubDurQpc, heavySubProbe,

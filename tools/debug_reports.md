@@ -41,6 +41,9 @@ Use `/mc debug rage` for a 20-second recording of individual events. A duration 
 
 * Activity durations are in microseconds. The sync, submit and main pause columns time message-pumping waits. The free-slot wait is measured separately. Readback includes surfaces and vertex and index buffers. `before_copy` includes queueing and setup. Map can overlap the caller's wait.
 * `shader_key` identifies the slowest observed shader request on the presenting thread. `shader_max` measures its full duration. A first lookup miss can include waiting for prewarm, a second lookup, compilation and shader creation.
+* `remote_peds` times pose sampling for remote character attachments on the game thread. `remote_peds_full` holds that time when the sample fills all 256 tracking slots. The two columns describe disjoint samples. Reaching capacity does not count how many characters were beyond it.
+* `subtick_world` times the part of `subtick` spent inside `CWorld::Process`. The `world` column covers that call during full ticks.
+* `subtick_audio` times audio service inside `subtick`. `audioObserved=1` in the boot log means the native Idle audio call site was hooked for cadence measurement.
 * `input_mask` uses bits 1, 2, 4 and 8 for observed game movement state, disabled controls, aim and a renderless tick. `move_x` and `move_y` are the last game movement axes. A zero mask means no observation. `vehicle_step_mm` uses −1 when unavailable. `cut_mask` uses 1 for vehicle and 2 for camera discontinuities.
 * `cf_mode` records the last observed colour filter mode for the command sequence. −1 means no observation, 0 no active filter, 1 folded pass and 2 in-shader. Divide `cf_r`, `cf_g` and `cf_b` by 10,000. Skin counts cover capture and observed draw submission. They cannot prove that a particular model was visible on screen.
 
