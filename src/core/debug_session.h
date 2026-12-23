@@ -169,7 +169,8 @@ struct TickActivity {
 	SectorActivity sectors{};
 	GameEventActivity event{};
 	enum Kind : uint8_t {
-		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss, Count
+		World, PreRender, Hud, Subtick, Sync, Submit, MainPause, GameEvent, Pads, ShaderHit, ShaderMiss,
+		RemotePeds, RemotePedsFull, SubtickWorld, Count
 	};
 	uint32_t us[Count]{}, calls[Count]{};
 	uint64_t shaderKey = 0;
