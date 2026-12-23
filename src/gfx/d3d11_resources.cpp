@@ -694,6 +694,12 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
 {
 	if (!pLockedRect) return D3DERR_INVALIDCALL;
+	// pBits must stay inside the buffer. Empty and oversized rects still pass: Windows XP took them and old mods rely on it.
+	if (pRect && (pRect->left < 0 || pRect->top < 0 || static_cast<uint32_t>(pRect->left) >= m_desc.Width ||
+	              static_cast<uint32_t>(pRect->top) >= m_desc.Height)) {
+		*pLockedRect = {};
+		return D3DERR_INVALIDCALL;
+	}
 	const bool isReadOnly         = (Flags & D3DLOCK_READONLY) != 0;
 	const bool isFullRect         = !pRect || (pRect->left == 0 && pRect->top == 0 &&
 	                                           static_cast<uint32_t>(pRect->right) == m_desc.Width &&
