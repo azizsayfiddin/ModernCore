@@ -123,6 +123,18 @@ bool CreateTranspiledShader(ID3D11Device *dev, TranspiledShader &out)
 	return SUCCEEDED(hr);
 }
 
+// The alpha-test variant is optional for new shaders, but a damaged cached copy must be compiled again.
+bool CreateCachedShader(ID3D11Device *dev, TranspiledShader &out)
+{
+	if (!CreateTranspiledShader(dev, out)) return false;
+	if (!dev || out.psAlphaTest || out.dxbcAlphaTest.empty()) return true;
+	// Other errors (no memory, lost device) say nothing about the bytecode.
+	if (dev->CreatePixelShader(out.dxbcAlphaTest.data(), out.dxbcAlphaTest.size(), nullptr, &out.psAlphaTest) != E_INVALIDARG)
+		return true;
+	if (out.ps) { out.ps->Release(); out.ps = nullptr; }
+	return false;
+}
+
 bool TrimShaderCache(HANDLE file, size_t validBytes)
 {
 	if (SetFilePointer(file, static_cast<LONG>(validBytes), nullptr, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
@@ -287,9 +299,16 @@ void StoreShaderCache(const TranspiledShader &ts)
 	const size_t recordBytes = sizeof(h) + inlineBytes + inputBytes + ts.dxbc.size() + ts.dxbcAlphaTest.size();
 	wchar_t diskPath[MAX_PATH]{};
 	AcquireSRWLockExclusive(&g_shCacheLock);
-	if (g_shCache.find(ts.hash) != g_shCache.end()) {
-		ReleaseSRWLockExclusive(&g_shCacheLock);
-		return;
+	if (const auto it = g_shCache.find(ts.hash); it != g_shCache.end()) {
+		const CachedShaderBlob &old = it->second;
+		if (old.hdr.isPs == h.isPs && old.dxbc == ts.dxbc && old.dxbcAlphaTest == ts.dxbcAlphaTest) {
+			ReleaseSRWLockExclusive(&g_shCacheLock);
+			return;
+		}
+		// The cached copy was damaged. The loader keeps the last record of a hash, so appending repairs the file.
+		g_shCacheRamBytes -= sizeof(old.hdr) + old.inlineConsts.size() * sizeof(D3D9InlineConst) +
+		                     old.vsInputs.size() * sizeof(D3D9VsInputDecl) + old.dxbc.size() + old.dxbcAlphaTest.size();
+		g_shCache.erase(it);
 	}
 	if (g_shCacheRamBytes + recordBytes <= kMaxShaderCacheBytes) {
 		CachedShaderBlob b{};
@@ -578,14 +597,14 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 	out = {};
 	DebugShaderTimer request{dev ? StartDebugTimer() : 0, hash};
 	const bool cacheHit = TryLookupShaderCache(hash, isPs, out);
-	if (cacheHit && CreateTranspiledShader(dev, out)) {
+	if (cacheHit && CreateCachedShader(dev, out)) {
 		request.kind = TickActivity::ShaderHit;
 		return true;
 	}
 	ShaderCompileClaim claim(hash, dev != nullptr);
 	if (!claim.Acquired()) return false;
 	// A renderer request may have arrived while startup prewarm was producing this entry.
-	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateTranspiledShader(dev, out)) return true;
+	if (!cacheHit && TryLookupShaderCache(hash, isPs, out) && CreateCachedShader(dev, out)) return true;
 
 	out = {};
 	out.isPixelShader = isPs;
