@@ -29,7 +29,7 @@ namespace {
 const char kVs[] = R"(
 struct O { float4 pos : SV_POSITION; float4 c0 : COLOR0; float4 c1 : COLOR1; float4 t0 : TEXCOORD0; float4 t1 : TEXCOORD1;
            float4 t2 : TEXCOORD2; float4 t3 : TEXCOORD3; float fog : TEXCOORD8; };
-O main(uint id : SV_VertexID) { O o = (O)0; o.pos = float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0.5, 1); return o; }
+O main(uint id : SV_VertexID) { O o = (O)0; o.pos = float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0.5, 1); return o; }
 )";
 
 constexpr DWORD kR0 = 0x800F0000u, kC0 = 0xA0E40000u, kC1 = 0xA0E40001u, kSat = D3DSPDM_SATURATE;
