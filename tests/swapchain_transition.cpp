@@ -211,9 +211,9 @@ int TestResetInternalMatchingClientRect()
 			        static_cast<unsigned>(hr2), chain.resizes, chain.lastW, chain.lastH);
 			++fails;
 		}
-		// A back buffer wider than D3D11 allows fails while the GPU stays healthy. The game must be told to retry.
+		// No device can create a back buffer this wide, so Reset fails while the GPU stays healthy. The game must be told to retry.
 		D3DPRESENT_PARAMETERS bad = pp;
-		bad.BackBufferWidth = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION + 1u;
+		bad.BackBufferWidth = 1u << 30;
 		const HRESULT before = proxy->TestCooperativeLevel();
 		const HRESULT hrBad = proxy->ResetInternal(&bad);
 		const HRESULT failed = proxy->TestCooperativeLevel();
