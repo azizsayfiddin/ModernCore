@@ -227,6 +227,13 @@ def diagnostics(report):
     if "gpu" in result:
         for name, line in re.findall(r"^  pass=(retained|skin|custom|ffp|offscreen) (.*)$", report, re.M):
             result["gpu"][name] = numbers(line, "meanMs peakMs peakSeq")
+    reserve = re.search(r"^\[MC_MAP_TEXTURE (.*)\]$", report, re.M)
+    if reserve:
+        counts = numbers(reserve[1], "dxt1Miss prepared misses unavailable unsupported contended noSlot budget empty")
+        candidates = counts.pop("dxt1Miss", 0)
+        if 0 <= counts.get("prepared", -1) <= candidates:
+            counts["misses"] = candidates - counts["prepared"]
+            result["map_texture_reserve"] = dict(candidates=candidates, **counts)
     incident_fields = ("frame seq syncUs submitUs pauseUs worldUs preUs hudUs subUs eventUs padsUs shaderKey "
                        "shaderMaxUs hitUs missUs vb ib failed skin bones empty pass target rtAgeMs returnAgeMs "
                        "acceptedAgeMs frameLo31 replay")

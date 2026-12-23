@@ -6,6 +6,8 @@
 
 namespace mc {
 
+enum class MapReserveResult : uint8_t { Ready, Unavailable, Unsupported, Contended, NoSlot, Budget, Empty, Count };
+
 struct TextureCreationPeak {
 	uint64_t qpc = 0;
 	uint32_t width = 0, height = 0, format = 0, mips = 0;

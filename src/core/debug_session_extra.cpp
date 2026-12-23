@@ -4,6 +4,7 @@
 #include "debug_activity.h"
 #include "debug_frame_trace.h"
 #include "debug_breakdown.h"
+#include "debug_diag.h"
 #include "local_live_pose_iface.h"
 #include "config.h"
 #include "debug_cpu_profiler.h"
@@ -65,7 +66,7 @@ struct TextureReadStats {
 	unsigned dropped = 0;
 };
 TextureReadStats g_textureReads; // [g_extraLock]
-std::atomic<unsigned> g_mapHits{0}, g_mapCandidates{0};
+std::atomic<unsigned> g_mapResults[static_cast<unsigned>(MapReserveResult::Count)]{};
 uint32_t      g_texTotalCnt  = 0;
 float         g_texTotalMs   = 0.0f;
 float         g_texMaxMs     = 0.0f;
@@ -234,8 +235,7 @@ void DebugSessionExtraReset(bool manual, bool sampleStacks)
 	g_fontBucketCnt = 0;
 	g_texBucketCnt  = 0;
 	g_textureReads = {};
-	g_mapHits.store(0, std::memory_order_relaxed);
-	g_mapCandidates.store(0, std::memory_order_relaxed);
+	for (auto &count : g_mapResults) count.store(0, std::memory_order_relaxed);
 	g_texTotalCnt   = 0;
 	g_texTotalMs    = 0.0f;
 	g_texMaxMs      = 0.0f;
@@ -458,10 +458,9 @@ TextureReadScope::~TextureReadScope()
 	ReleaseSRWLockExclusive(&g_extraLock);
 }
 
-void DebugSessionRecordMapTexture(bool prepared)
+void DebugSessionRecordMapTexture(MapReserveResult result)
 {
-	g_mapCandidates.fetch_add(1, std::memory_order_relaxed);
-	if (prepared) g_mapHits.fetch_add(1, std::memory_order_relaxed);
+	g_mapResults[static_cast<unsigned>(result)].fetch_add(1, std::memory_order_relaxed);
 }
 
 void DebugSessionRecordTexCreate(uint32_t w, uint32_t h, uint32_t fmt, uint32_t mips, float ms)
@@ -953,9 +952,19 @@ void DebugSessionExtraAppendReport(std::string &out)
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "[MC_TEXTURE_READ omitted=%u]\n", textureReads.dropped);
 		out += line;
 	}
-	if (const unsigned count = g_mapCandidates.load(std::memory_order_relaxed)) {
-		_snprintf_s(line, sizeof(line), _TRUNCATE, "[MC_MAP_TEXTURE dxt1Miss=%u prepared=%u]\n",
-		            count, g_mapHits.load(std::memory_order_relaxed));
+	unsigned mapCounts[_countof(g_mapResults)]{}, mapTotal = 0;
+	for (unsigned i = 0; i < _countof(g_mapResults); ++i) {
+		mapCounts[i] = g_mapResults[i].load(std::memory_order_relaxed);
+		mapTotal += mapCounts[i];
+	}
+	if (mapTotal) {
+		const auto count = [&](MapReserveResult result) { return mapCounts[static_cast<unsigned>(result)]; };
+		const unsigned hits = count(MapReserveResult::Ready);
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "[MC_MAP_TEXTURE dxt1Miss=%u prepared=%u misses=%u "
+		            "unavailable=%u unsupported=%u contended=%u noSlot=%u budget=%u empty=%u]\n",
+		            mapTotal, hits, mapTotal - hits, count(MapReserveResult::Unavailable),
+		            count(MapReserveResult::Unsupported), count(MapReserveResult::Contended),
+		            count(MapReserveResult::NoSlot), count(MapReserveResult::Budget), count(MapReserveResult::Empty));
 		out += line;
 	}
 	if (texTot > 0) {

@@ -129,6 +129,15 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(tail["diagnostics"]["readback_phases"][0]["execUs"], 2400)
         self.assertEqual(tail["rage"]["available"], 1)
 
+    def test_map_texture_reserve_counts(self):
+        prefix = "[MC_MAP_TEXTURE dxt1Miss=3220 prepared=691"
+        baseline = report.diagnostics(prefix + "]\n")["map_texture_reserve"]
+        self.assertEqual(baseline, {"candidates": 3220, "prepared": 691, "misses": 2529})
+        current = report.diagnostics(prefix + " misses=2529 unavailable=0 unsupported=420 contended=5 "
+                                     "noSlot=54 budget=50 empty=2000]\n")["map_texture_reserve"]
+        self.assertEqual(sum(current[k] for k in ("unavailable", "unsupported", "contended", "noSlot", "budget", "empty")),
+                         current["misses"])
+
     def test_drive(self):
         text = ("[MC_TRACE_V1 total=3 kept=3 omitted=0 unmatchedExec=0]\n"
                 "elapsed_us,frame,seq,work_us,game_us,scene_us,scene_valid,slot_us,readback_us,target_hz,"

@@ -104,7 +104,8 @@ void DebugSessionRecordClInvalidation(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordCfReject(uint32_t frameSeq, const char *reason);
 void DebugSessionRecordReadback(const char *reason, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pool);
 void DebugSessionRecordFontFallback(const char *reason, uint32_t fmtFlags);
-void DebugSessionRecordMapTexture(bool prepared);
+enum class MapReserveResult : uint8_t;
+void DebugSessionRecordMapTexture(MapReserveResult result);
 struct TextureReadScope {
 	int64_t start;
 	uintptr_t caller;

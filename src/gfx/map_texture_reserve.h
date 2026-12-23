@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "../core/debug_diag.h"
+#include <algorithm>
 #include <atomic>
 #include <d3d11.h>
 
@@ -47,37 +49,20 @@ public:
 	}
 
 	// [SimThread] A busy worker, empty bin or unsupported description uses normal creation.
-	bool Take(const D3D11_TEXTURE2D_DESC &td, ID3D11Texture2D *&tex, ID3D11ShaderResourceView *&srv,
-	          ID3D11ShaderResourceView *&mip0)
+	MapReserveResult Take(const D3D11_TEXTURE2D_DESC &td, ID3D11Texture2D *&tex, ID3D11ShaderResourceView *&srv,
+	                      ID3D11ShaderResourceView *&mip0)
 	{
-		if (!m_work || m_disabled.load(std::memory_order_acquire) || td.Format != DXGI_FORMAT_BC1_UNORM ||
-		    td.BindFlags != D3D11_BIND_SHADER_RESOURCE || td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
+		if (!m_work || m_disabled.load(std::memory_order_acquire)) return MapReserveResult::Unavailable;
+		if (td.Format != DXGI_FORMAT_BC1_UNORM || td.BindFlags != D3D11_BIND_SHADER_RESOURCE ||
+		    td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
 		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
 		    !td.Width || !td.Height || td.Width > 512 || td.Height > 512 || !td.MipLevels ||
-		    ((td.Width | td.Height) & 3u) || !TryAcquireSRWLockExclusive(&m_lock)) return false;
-		if (m_disabled.load(std::memory_order_acquire)) {
-			ReleaseSRWLockExclusive(&m_lock);
-			return false;
-		}
-		bool hit = false;
-		for (auto &bin : m_bins) {
-			if (!bin.desc.Width) bin.desc = td;
-			if (bin.desc.Width != td.Width || bin.desc.Height != td.Height || bin.desc.MipLevels != td.MipLevels) continue;
-			if (bin.demand < kBatch) ++bin.demand;
-			m_dirty = true;
-			if (bin.ready) {
-				auto &entry = bin.entries[--bin.ready];
-				tex = entry.tex;
-				srv = entry.srv;
-				mip0 = entry.mip0;
-				entry = {};
-				hit = true;
-				++m_hits;
-			}
-			break;
-		}
+		    ((td.Width | td.Height) & 3u)) return MapReserveResult::Unsupported;
+		if (!TryAcquireSRWLockExclusive(&m_lock)) return MapReserveResult::Contended;
+		const auto result = m_disabled.load(std::memory_order_acquire) ? MapReserveResult::Unavailable
+		                                                                : TakeLocked(td, tex, srv, mip0);
 		ReleaseSRWLockExclusive(&m_lock);
-		return hit;
+		return result;
 	}
 
 	unsigned Hits() const { return m_hits; }
@@ -97,20 +82,7 @@ public:
 			ReleaseSRWLockExclusive(&m_lock);
 			return;
 		}
-		for (auto &bin : m_bins) {
-			if (bin.demand >= 2 && bin.demand > bin.goal) {
-				// Charge in 64 KiB chunks, including room for BC1 mip levels and block alignment.
-				const unsigned bytes = bin.desc.Width * bin.desc.Height / 2u;
-				const unsigned pages = 1u + (bytes + (bin.desc.MipLevels > 1 ? bytes / 3u : 0)) / 65536u;
-				while (bin.goal < bin.demand && pages <= m_freePages) {
-					m_freePages -= pages;
-					++bin.goal;
-				}
-			}
-			bin.demand = 0;
-			if (!bin.goal) bin.desc = {};
-			if (bin.ready < bin.goal) need = true;
-		}
+		if (!need) need = PublishDemand();
 		const bool launch = need && !m_busy;
 		if (launch) m_busy = true;
 		ReleaseSRWLockExclusive(&m_lock);
@@ -136,7 +108,115 @@ private:
 		D3D11_TEXTURE2D_DESC desc{};
 		Entry entries[kBatch]{};
 		unsigned ready = 0, demand = 0, goal = 0;
+		uint64_t lastUse = 0;
 	};
+	struct Demand {
+		D3D11_TEXTURE2D_DESC desc{};
+		unsigned count = 0;
+	};
+	struct Replacement {
+		Bin *victim = nullptr, *target = nullptr;
+		Demand demand{};
+	};
+
+	static bool SameShape(const D3D11_TEXTURE2D_DESC &a, const D3D11_TEXTURE2D_DESC &b)
+	{
+		return a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels;
+	}
+
+	static unsigned Pages(const D3D11_TEXTURE2D_DESC &td)
+	{
+		// Charge in 64 KiB chunks including room for BC1 mip levels and alignment.
+		const unsigned bytes = td.Width * td.Height / 2u;
+		return 1u + (bytes + (td.MipLevels > 1 ? bytes / 3u : 0)) / 65536u;
+	}
+
+	void Grow(Bin &bin, unsigned goal)
+	{
+		if (goal <= bin.goal) return;
+		const unsigned pages = Pages(bin.desc);
+		const unsigned added = (std::min)(goal - bin.goal, m_freePages / pages);
+		m_freePages -= added * pages;
+		bin.goal += added;
+	}
+
+	MapReserveResult TakeLocked(const D3D11_TEXTURE2D_DESC &td, ID3D11Texture2D *&tex,
+	                            ID3D11ShaderResourceView *&srv, ID3D11ShaderResourceView *&mip0)
+	{
+		Bin *available = nullptr, *match = nullptr;
+		for (auto &bin : m_bins) {
+			if (&bin == m_replace.victim) continue;
+			if (SameShape(bin.desc, td)) { match = &bin; break; }
+			if (!bin.desc.Width && !available) available = &bin;
+		}
+		if (!match && m_replace.victim && SameShape(m_replace.demand.desc, td)) return MapReserveResult::NoSlot;
+		m_dirty = true;
+		if (!match) {
+			if (!available) {
+				for (auto &d : m_overflow) {
+					if (!d.count) { d = {td, 1}; break; }
+					if (SameShape(d.desc, td)) { if (d.count < kBatch) ++d.count; break; }
+				}
+				return MapReserveResult::NoSlot;
+			}
+			match = available;
+			match->desc = td;
+		}
+		match->lastUse = ++m_lastUse;
+		if (match->demand < kBatch) ++match->demand;
+		if (!match->ready)
+			return !match->goal && m_freePages < Pages(td) ? MapReserveResult::Budget : MapReserveResult::Empty;
+		auto &entry = match->entries[--match->ready];
+		tex = entry.tex;
+		srv = entry.srv;
+		mip0 = entry.mip0;
+		entry = {};
+		++m_hits;
+		return MapReserveResult::Ready;
+	}
+
+	bool PublishDemand()
+	{
+		bool need = false;
+		Bin *cold = nullptr, *target = nullptr;
+		Demand waiting{};
+		for (auto &bin : m_bins) {
+			if (&bin == m_replace.victim) continue;
+			if (bin.demand >= 2) {
+				Grow(bin, bin.demand);
+				if (bin.goal < bin.demand && bin.demand > waiting.count) {
+					waiting = {bin.desc, bin.demand};
+					target = &bin;
+				}
+			}
+			if (bin.goal && !bin.demand && (!cold || bin.lastUse < cold->lastUse)) cold = &bin;
+			if (bin.ready < bin.goal) need = true;
+		}
+		for (auto &d : m_overflow) {
+			if (d.count >= 2 && d.count > waiting.count) {
+				waiting = d;
+				target = nullptr;
+			}
+			d = {};
+		}
+		if (!m_replace.victim && !target && waiting.count && Pages(waiting.desc) <= m_freePages)
+			for (auto &bin : m_bins) if (!bin.goal && bin.demand < 2) {
+				bin.desc = waiting.desc;
+				bin.lastUse = ++m_lastUse;
+				Grow(bin, waiting.count);
+				waiting = {};
+				need = true;
+				break;
+			}
+		// Only reclaim idle capacity in response to repeated demand we could not serve.
+		if (!m_replace.victim && cold && waiting.count)
+			m_replace = {cold, target ? target : cold, waiting};
+		for (auto &bin : m_bins) {
+			bin.demand = 0;
+			if (!bin.goal && &bin != m_replace.victim && &bin != m_replace.target) bin.desc = {};
+		}
+		return need || m_replace.victim;
+	}
 
 	bool Create(const D3D11_TEXTURE2D_DESC &td, Entry &out)
 	{
@@ -163,6 +243,25 @@ private:
 		for (;;) {
 			Bin *request = nullptr;
 			AcquireSRWLockExclusive(&self.m_lock);
+			if (self.m_replace.victim && !self.m_disabled.load(std::memory_order_acquire)) {
+				const auto replacement = self.m_replace;
+				auto &victim = *replacement.victim;
+				Bin retired = victim;
+				victim = {};
+				ReleaseSRWLockExclusive(&self.m_lock);
+				while (retired.ready) retired.entries[--retired.ready].Release();
+				AcquireSRWLockExclusive(&self.m_lock);
+				self.m_freePages += retired.goal * Pages(retired.desc);
+				if (!self.m_disabled.load(std::memory_order_acquire)) {
+					auto &target = *replacement.target;
+					target.desc = replacement.demand.desc;
+					target.lastUse = ++self.m_lastUse;
+					self.Grow(target, replacement.demand.count);
+				}
+				self.m_replace = {};
+				ReleaseSRWLockExclusive(&self.m_lock);
+				continue;
+			}
 			if (!self.m_disabled.load(std::memory_order_acquire)) {
 				for (auto &bin : self.m_bins) {
 					if (bin.ready < bin.goal) { request = &bin; break; }
@@ -194,12 +293,15 @@ private:
 	ID3D11Device *m_device = nullptr; // [WorkerRO] Retained until work stops.
 	PTP_WORK m_work = nullptr; // [SimThread]
 	std::atomic<bool> m_disabled{false}; // [SimThread, Worker]
-	unsigned m_freePages = 256; // [SimThread] 16 MiB of estimated GPU storage.
+	unsigned m_freePages = 256; // [m_lock] 16 MiB of estimated GPU storage.
+	uint64_t m_lastUse = 0; // [m_lock]
 	bool m_dirty = false; // [SimThread]
 	unsigned m_hits = 0; // [SimThread]
 	SRWLOCK m_lock = SRWLOCK_INIT;
 	bool m_busy = false; // [m_lock]
-	Bin m_bins[16]{}; // [m_lock] A bin's descriptor is immutable once populated.
+	Bin m_bins[16]{}; // [m_lock] Only the worker replaces a bin with ready textures.
+	Demand m_overflow[16]{}; // [m_lock]
+	Replacement m_replace{}; // [m_lock]
 };
 
 } // namespace mc::gfx

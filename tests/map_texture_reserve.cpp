@@ -52,6 +52,45 @@ template struct Access<Reserve, &ProxyD3D11Device9::m_mapReserve>;
 template struct Access<Work, &MapTextureReserve::m_work>;
 template struct Access<StartReserve, &ProxyD3D11Device9::StartMapTextureReserve>;
 
+static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)
+{
+	MapTextureReserve reserve;
+	if (!reserve.Start(gpu)) return false;
+	const auto descriptor = [&](UINT index) {
+		return D3D11_TEXTURE2D_DESC{exhaustPages ? 512u : 128u + 4u * index, exhaustPages ? 512u : 64u,
+		                           exhaustPages ? index + 1u : 1u, 1, DXGI_FORMAT_BC1_UNORM, {1, 0},
+		                           D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+	};
+	const auto take = [&](const D3D11_TEXTURE2D_DESC &desc) {
+		ID3D11Texture2D *tex = nullptr;
+		ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+		const bool hit = reserve.Take(desc, tex, srv, mip0) == mc::MapReserveResult::Ready;
+		if (mip0) mip0->Release();
+		if (srv) srv->Release();
+		if (tex) tex->Release();
+		return hit;
+	};
+	const auto fill = [&] {
+		reserve.EndFrame(false);
+		WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
+	};
+	const UINT oldCount = exhaustPages ? 6u : 16u;
+	const UINT copies = exhaustPages ? 16u : 2u;
+	for (UINT i = 0; i < oldCount; ++i)
+		for (UINT j = 0; j < copies; ++j)
+			if (take(descriptor(i))) return false;
+	fill();
+
+	const auto nextArea = descriptor(oldCount);
+	if (take(nextArea) || take(nextArea) || !take(descriptor(1))) return false;
+	fill();
+	const bool first = take(nextArea);
+	const unsigned hits = unsigned(first) + unsigned(take(nextArea));
+	std::printf("Reserve after %s saturation: new-area hits=%u/2\n",
+	            exhaustPages ? "budget" : "descriptor", hits);
+	return hits == 2 && take(descriptor(1));
+}
+
 static int TestHybridHardware()
 {
 	HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 320, 240,
@@ -184,6 +223,8 @@ int main(int argc, char **argv)
 	for (auto *t : b) if (t) t->Release();
 	presenter.*Gpu::value = nullptr;
 	dev->Release();
+	ok &= TestReserveReassignment(warp, false);
+	ok &= TestReserveReassignment(warp, true);
 	warp->Release();
 	return ok && before == 24 && sync == 0 ? 0 : 1;
 }

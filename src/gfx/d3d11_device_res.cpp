@@ -139,8 +139,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	const bool fromPool = poolable && AcquirePooledTex(pkey, tex, srv, srvMip0);
 	const bool candidate = !fromPool && poolable && fmt == D3DFMT_DXT1 && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
 	                       !pShared && __readfsdword(0x24u) == m_simThreadId;
-	const bool prepared = candidate && m_mapReserve.Take(td, tex, srv, srvMip0);
-	if (candidate && IsDebugSessionActive()) DebugSessionRecordMapTexture(prepared);
+	const auto reserve = candidate ? m_mapReserve.Take(td, tex, srv, srvMip0) : MapReserveResult::Unavailable;
+	const bool prepared = reserve == MapReserveResult::Ready;
+	if (candidate && IsDebugSessionActive()) DebugSessionRecordMapTexture(reserve);
 	if (!fromPool && !prepared) {
 		LARGE_INTEGER tc0{}, tc1{};
 		const bool trackSim = (__readfsdword(0x24u) == m_simThreadId);
