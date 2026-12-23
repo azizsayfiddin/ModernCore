@@ -554,6 +554,7 @@ public:
 			bool      enabled, hasLight, hasEnable;
 		};
 		std::vector<FarLight>     farLights; // indices from 8 up
+		std::vector<uint16_t>     farSlot;   // by light index: position in farLights + 1
 		FarLight                 &Far(DWORD index);
 		D3DVIEWPORT9              vp{};
 		RECT                      scissor{};
@@ -706,7 +707,9 @@ private:
 	bool                      m_lightEn[8]   = {};
 	uint32_t                  m_hwLightOwner[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 	std::vector<D3DLIGHT9>    m_lightStore;
-	std::vector<uint8_t>      m_lightStoreEn;
+	std::vector<uint8_t>      m_lightStoreEn;    // bit 0: enabled, bit 1: listed in m_farLightIds
+	std::vector<DWORD>        m_farLightIds;     // Lights from index 8 up that were ever set or enabled.
+	void                      NoteFarLight(DWORD idx);
 	std::vector<DWORD>        m_displacedLights; // Enabled, but without a hardware slot.
 	void ResetLightStore();
 	void SetLightImpl(DWORD idx, const D3DLIGHT9 &light);

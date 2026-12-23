@@ -14,6 +14,7 @@
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "winhttp.lib")
 #include "gfx/d3d11_device9.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -56,6 +57,70 @@ bool Holds(Device *dev, DWORD index, float red, BOOL enabled)
 	BOOL on = FALSE;
 	return SUCCEEDED(dev->GetLight(index, &light)) && SUCCEEDED(dev->GetLightEnable(index, &on)) &&
 	       light.Diffuse.r == red && (on != FALSE) == (enabled != FALSE);
+}
+
+double Seconds()
+{
+	LARGE_INTEGER now{}, freq{};
+	QueryPerformanceCounter(&now);
+	QueryPerformanceFrequency(&freq);
+	return static_cast<double>(now.QuadPart) / static_cast<double>(freq.QuadPart);
+}
+
+// The best of several runs, so a busy machine does not decide the result.
+double CreateTime(Device *dev)
+{
+	double best = 1e9;
+	for (int i = 0; i < 7; ++i) {
+		IDirect3DStateBlock9 *block = nullptr;
+		const double start = Seconds();
+		dev->CreateStateBlock(D3DSBT_ALL, &block);
+		best = (std::min)(best, Seconds() - start);
+		if (block) block->Release();
+	}
+	return best;
+}
+
+double RecordTime(Device *dev, DWORD count)
+{
+	double best = 1e9;
+	for (int run = 0; run < 5; ++run) {
+		IDirect3DStateBlock9 *block = nullptr;
+		dev->BeginStateBlock();
+		const double start = Seconds();
+		for (DWORD i = count; i > 0; --i) dev->SetLight(7u + i, Red(0.5f)); // Descending: the worst order for a sorted list.
+		best = (std::min)(best, Seconds() - start);
+		dev->EndStateBlock(&block);
+		if (block) block->Release();
+	}
+	return best;
+}
+
+void TestManyLights(Device *dev)
+{
+	// Two lights with a gap of 65 thousand unused indices between them.
+	dev->SetLight(65535, Red(0.25f));
+	const double sparse = CreateTime(dev);
+	IDirect3DStateBlock9 *block = nullptr;
+	if (FAILED(dev->CreateStateBlock(D3DSBT_ALL, &block)) || !block) { Check(false, "sparse block"); return; }
+	dev->SetLight(65535, Red(0.75f));
+	dev->LightEnable(65535, TRUE);
+	block->Apply();
+	Check(Holds(dev, 65535, 0.25f, FALSE), "the last index is restored");
+	block->Release();
+
+	constexpr DWORD kFew = 4000u, kMany = 32000u;
+	for (DWORD i = 0; i < kFew; ++i) dev->SetLight(8u + i, Red(0.5f));
+	const double few = CreateTime(dev);
+	for (DWORD i = kFew; i < kMany; ++i) dev->SetLight(8u + i, Red(0.5f));
+	const double many = CreateTime(dev);
+	const double recordFew = RecordTime(dev, kFew), recordMany = RecordTime(dev, kMany);
+	std::printf("[PERF] create: sparse %.1f us, %lu lights %.1f us, %lu lights %.1f us; record %.1f and %.1f us\n",
+	            sparse * 1e6, kFew, few * 1e6, kMany, many * 1e6, recordFew * 1e6, recordMany * 1e6);
+	Check(sparse < few, "unused indices cost nothing");
+	// Eight times the lights: about 8 when linear, 64 when quadratic.
+	Check(many < few * 28.0, "creating a block is linear in the number of lights");
+	Check(recordMany < recordFew * 28.0, "recording is linear too");
 }
 }
 
@@ -107,6 +172,7 @@ int main()
 	pixel->Apply();
 	Check(Holds(dev, 9, 0.875f, FALSE), "a pixel block has no lights");
 	pixel->Release();
+	TestManyLights(dev);
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);
