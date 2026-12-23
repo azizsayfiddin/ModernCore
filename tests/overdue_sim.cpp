@@ -11,10 +11,10 @@ static bool Overdue(int64_t full, int64_t sub, int64_t lastTimerAge, int64_t nex
 	const int64_t end = start + full;
 	int64_t render = start, sim = start;
 	uint8_t probe = 0;
-	AdvanceSubtickAfterFullIdle(true, 100, 100, 100, 1000000, start, end, full, period, period, period,
-	                           guard, headroom, sub, probe, render, sim);
+	const bool late = AdvanceSubtickAfterFullIdle(true, 100, 100, 100, 1000000, start, end, full,
+	                                              period, period, period, guard, headroom, sub, probe, render, sim);
 	auto decide = [&](int64_t now, int64_t age, int count) {
-		return DecideSubtickStep(now, sim, render, now - age, guard, period, period, sub, headroom, count, 3);
+		return DecideSubtickStep(now, sim, render, now - age, guard, period, period, sub, headroom, count, 3, late);
 	};
 	const auto player = decide(end, lastTimerAge, 0);
 	const int64_t playerEnd = player.waitTargetQpc + sub;

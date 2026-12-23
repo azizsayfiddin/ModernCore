@@ -68,6 +68,7 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 	int64_t busySpinQpc     = 0;
 	int     simTicksSinceR  = 0;
 	uint8_t heavySubProbe   = 0u;
+	bool overduePlayerWindow = false;
 	SimRunResult res{};
 
 	while (nowQpc < endQpc) {
@@ -77,7 +78,7 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 		}
 		const auto step = mc::sim::DecideSubtickStep(
 			nowQpc, nextSimQpc, nextRenderQpc, lastTimerQpc, minSafeTicks,
-			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks);
+			gridInterval, renderInterval, emaSubDurQpc, renderHeadroom, simTicksSinceR, maxSubticks, overduePlayerWindow);
 
 		if (step.waitTargetQpc > nowQpc) {
 			const int64_t rem = step.waitTargetQpc - nowQpc;
@@ -108,7 +109,7 @@ SimRunResult SimulateSubtickLoop(uint32_t simHz, uint32_t pedTickHz, int64_t ori
 			lastFullDurQpc = tEnd - tStart;
 			++res.fullFrames;
 
-			mc::sim::AdvanceSubtickAfterFullIdle(
+			overduePlayerWindow = mc::sim::AdvanceSubtickAfterFullIdle(
 				true, pedTickHz, simHz, simHz, kQpcFreq,
 				tStart, tEnd, lastFullDurQpc, simInterval, renderInterval, gridInterval,
 				minSafeTicks, renderHeadroom, emaSubDurQpc, heavySubProbe,
@@ -205,13 +206,25 @@ void TestNoEmptyCpuBoundWindow()
 	uint8_t probe = 0;
 	int64_t nextFull = 0, nextSim = 0;
 	for (int64_t ema = 19999; ema <= 20001; ++ema) {
-		mc::sim::AdvanceSubtickAfterFullIdle(true, 500, 100, 100, 10000000,
+		const bool late = mc::sim::AdvanceSubtickAfterFullIdle(true, 500, 100, 100, 10000000,
 			100000, 230000, 130000, 20000, 100000, 20000, 10150, 3500, ema, probe, nextFull, nextSim);
 		const auto d = mc::sim::DecideSubtickStep(230000, nextSim, nextFull, 229000,
-			10150, 20000, 100000, ema, 3500, 0, 7);
+			10150, 20000, 100000, ema, 3500, 0, 7, late);
 		Check(d.dueForRender == (ema >= 20000), "wrong deadline decision for EMA %lld", ema);
 		Check(d.waitTargetQpc == (ema < 20000 ? 240150 : 239150), "timer guard or empty wait for EMA %lld", ema);
 	}
+}
+
+void TestIssue259OverdueCrowdWindow()
+{
+	// Match the report's 100/300 Hz settings and a CPU-bound crowd with one fitting player step.
+	const auto r = SimulateSubtickLoop(100u, 300u, 13200LL, 1880LL, 0LL, true);
+	std::printf("#259 crowd pacing fixture: world=%.1f Hz ped=%.1f Hz kernelSleep=%.1f ms/s\n",
+	            r.avgSimHz, r.avgPedHz, r.kernelSleepMs);
+	// The measurement can end after the last world tick and before its player step.
+	Check(r.avgSimHz >= 61.0 && r.subTicks >= r.fullFrames - 1 && r.subTicks <= r.fullFrames,
+	      "#259 unused player-window time slowed world ticks or dropped a fitting player step");
+	Check(r.kernelSleepMs < 55.0, "#259 overdue world spent %.1f ms/s in kernel sleep", r.kernelSleepMs);
 }
 
 void TestPedTick100AndCbugInvariantsPreserved()
@@ -354,6 +367,7 @@ int main()
 	TestPedTick500MidRangeRenderBudgetAndSleep();
 	TestPedTick500CpuBoundNoCollapse();
 	TestNoEmptyCpuBoundWindow();
+	TestIssue259OverdueCrowdWindow();
 	TestPedTick100AndCbugInvariantsPreserved();
 	TestAmazingCrowdLightweightSubtickAndRwxCache();
 	TestIssues222_224_225Regressions();

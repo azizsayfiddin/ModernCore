@@ -186,6 +186,7 @@ bool g_hasLastPedPos = false;
 CpuBoundPedLatch g_cpuPedLatch{};
 float g_lastPedPos[3] = {}; int32_t g_lastCurrArea = -1;
 uint8_t g_heavySubProbe = 0u;
+bool g_overduePlayerWindow = false; // [SimThread]
 int g_simTicksSinceRender = 0;
 float g_fxAccumDt = 0.0f;
 double g_timerFracMs = 0.0, g_timerNonClipFracMs = 0.0, g_timerPauseFracMs = 0.0;
@@ -248,6 +249,7 @@ void ResetClocks(bool keepLatchedKeys = false)
 {
 	g_nextSimQpc = g_nextRenderQpc = g_lastTickQpc = g_emaSubDurQpc = g_lastAudioServiceQpc = 0;
 	g_simTicksSinceRender = 0; g_heavySubProbe = 0u;
+	g_overduePlayerWindow = false;
 	ResetTimerCarry(); ResetDuckLatch();
 	g_duckCdLastQpc = 0; g_fxAccumDt = 0.0f; g_lastSyncedSnap.valid = false; SubtickScrollReset(keepLatchedKeys); SubtickGpEventReset();
 }
@@ -1137,7 +1139,8 @@ void __cdecl HookedIdle(void *param)
 	const int maxSubticks = (std::min)(64, (std::max)(2, static_cast<int>(targetSimHz / renderSubmitHz) + 2));
 	const SubtickStepDecision step = DecideSubtickStep(
 		now0, g_nextSimQpc, g_nextRenderQpc, lastTimerQpc, minSafeTicks,
-		gridInterval, renderInterval, g_emaSubDurQpc, renderHeadroom, g_simTicksSinceRender, maxSubticks);
+		gridInterval, renderInterval, g_emaSubDurQpc, renderHeadroom, g_simTicksSinceRender, maxSubticks,
+		g_overduePlayerWindow);
 	const bool dueForRender = step.dueForRender;
 
 	if (step.waitTargetQpc > now0) PacerWaitUntil(step.waitTargetQpc);
@@ -1151,10 +1154,10 @@ void __cdecl HookedIdle(void *param)
 		const int64_t tEnd = QpcNow();
 		g_lastFullIdleDurQpc = tEnd - tStart;
 		g_lastSyncedSnap = CapturePlayerSyncSnapshot();
-		AdvanceSubtickAfterFullIdle(modePedTick, targetSimHz, effBaseHz, renderSubmitHz, g_qpcFreq,
-		                            tStart, tEnd, g_lastFullIdleDurQpc, simInterval, renderInterval, gridInterval,
-		                            minSafeTicks, renderHeadroom, g_emaSubDurQpc, g_heavySubProbe,
-		                            g_nextRenderQpc, g_nextSimQpc);
+		g_overduePlayerWindow = AdvanceSubtickAfterFullIdle(
+			modePedTick, targetSimHz, effBaseHz, renderSubmitHz, g_qpcFreq, tStart, tEnd,
+			g_lastFullIdleDurQpc, simInterval, renderInterval, gridInterval, minSafeTicks,
+			renderHeadroom, g_emaSubDurQpc, g_heavySubProbe, g_nextRenderQpc, g_nextSimQpc);
 		--g_inHookedIdle;
 		return;
 	}

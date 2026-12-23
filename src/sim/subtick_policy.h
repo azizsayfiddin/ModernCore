@@ -79,7 +79,7 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
                                              int64_t lastTimerQpc, int64_t minSafeTicks,
                                              int64_t gridInterval, int64_t renderInterval,
                                              int64_t emaSubDurQpc, int64_t renderHeadroom,
-                                             int simTicksSinceRender, int maxSubticks)
+                                             int simTicksSinceRender, int maxSubticks, bool overduePlayerWindow = false)
 {
 	int64_t nextSimAt = nextSimQpc;
 	if (lastTimerQpc > 0 && nextSimAt < lastTimerQpc + minSafeTicks)
@@ -98,7 +98,8 @@ inline SubtickStepDecision DecideSubtickStep(int64_t nowQpc, int64_t nextSimQpc,
 		int64_t minRenderAt = nowQpc;
 		if (lastTimerQpc > 0 && minRenderAt < lastTimerQpc + minSafeTicks)
 			minRenderAt = lastTimerQpc + minSafeTicks;
-		d.waitTargetQpc = (!recovered && nextRenderQpc > minRenderAt) ? nextRenderQpc : minRenderAt;
+		// If another player step cannot fit, unused time in an already-late world tick is not a deadline.
+		d.waitTargetQpc = (!recovered && !overduePlayerWindow && nextRenderQpc > minRenderAt) ? nextRenderQpc : minRenderAt;
 	} else {
 		d.waitTargetQpc = nextSimAt;
 	}
@@ -126,8 +127,8 @@ inline bool IsSubtickTooHeavyForCpuBound(uint32_t targetSimHz, uint32_t effBaseH
 	return heavy && ((++heavySubProbe & 31u) != 0u);
 }
 
-// Advances (nextRenderQpc, nextSimQpc) after a full origIdle() frame completes.
-inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, uint32_t effBaseHz,
+// Advances the clock after a full frame and returns whether the next deadline is just a late player window.
+inline bool AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, uint32_t effBaseHz,
                                         uint32_t renderSubmitHz, int64_t qpcFreq,
                                         int64_t tStart, int64_t tEnd, int64_t lastFullIdleDurQpc,
                                         int64_t simInterval, int64_t renderInterval, int64_t gridInterval,
@@ -151,9 +152,11 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 		// An overdue frame only needs a window if DecideSubtickStep can actually fit a tick.
 		// The independent minimum interval from the last timer update still applies.
 		const int64_t reserve = SubtickReserve(gridInterval, renderInterval, emaSubDurQpc, renderHeadroom);
-		nextRenderQpc = minSafeTicks + reserve < wantWin ? tEnd + wantWin : tEnd;
+		const bool usePlayerWindow = minSafeTicks + reserve < wantWin;
+		nextRenderQpc = usePlayerWindow ? tEnd + wantWin : tEnd;
 		// The full step already consumed time since CTimer ran. DecideSubtickStep guards the actual timestamp.
 		nextSimQpc = (targetSimHz <= renderSubmitHz) ? tEnd : tEnd + minSafeTicks;
+		return usePlayerWindow;
 	} else if (heavySubTick) {
 		nextRenderQpc = tEnd;
 		nextSimQpc    = tEnd + minSafeTicks;
@@ -163,6 +166,7 @@ inline void AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 		nextRenderQpc += renderInterval;
 		nextSimQpc    = (tStart - nextSimQpc > gridInterval / 2LL) ? (tStart + gridInterval) : (nextSimQpc + gridInterval);
 	}
+	return false;
 }
 
 // Single hysteretic state machine deciding when CPU-bound scenes engage PedTick subticking
