@@ -61,7 +61,12 @@ int main()
 	      "indexed: zero stride");
 	Check(dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 3, 1, nullptr, D3DFMT_INDEX16, tri, 12) == D3DERR_INVALIDCALL,
 	      "indexed: no indices");
-	Check(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 0, tri, 0) == D3D_OK, "an empty draw is still accepted");
+	Check(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 0, tri, 0) == D3DERR_INVALIDCALL, "zero stride with no primitives");
+	Check(dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 3, 0, indices, D3DFMT_INDEX16, tri, 0) == D3DERR_INVALIDCALL,
+	      "indexed: zero stride with no primitives");
+	Check(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 0, tri, 12) == D3D_OK, "an empty draw with a stride is accepted");
+	Check(dev->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 3, 0, indices, D3DFMT_INDEX16, tri, 12) == D3D_OK,
+	      "indexed: an empty draw with a stride is accepted");
 	Check(cmd->CmdBytes() == before, "nothing is recorded");
 
 	cmd->ReleaseRetained();
