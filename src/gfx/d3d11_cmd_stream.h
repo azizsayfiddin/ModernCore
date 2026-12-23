@@ -171,6 +171,7 @@ public:
 	uint32_t       FrameSeq() const { return m_frameSeq; }
 	void           SetMotionDeltas(const GpuMotionDelta *d, uint32_t n) { if (d && n) m_motionDeltas.assign(d, d + n); else m_motionDeltas.clear(); }
 	const std::vector<GpuMotionDelta> &MotionDeltas() const { return m_motionDeltas; }
+	const WorldLightFrame             &WorldLights() const { return m_retainedDraws.worldLights; }
 	RetainedDrawPool                  &RetainedDrawsMut() { return m_retainedDraws; }
 	const RetainedDrawSubmit          *RetainedDrawsAt(uint32_t i) const { return (i < m_retainedDraws.size()) ? (m_retainedDraws.data() + i) : nullptr; }
 	const uint8_t *ArenaPtr(uint32_t off, size_t bytes = 1) const

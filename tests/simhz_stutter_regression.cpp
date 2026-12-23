@@ -117,6 +117,7 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 }
 void RetainedGpuRenderer::Shutdown() { ShutdownMotionResources(); }
 void RetainedGpuRenderer::SetNextBatchRawEnv(const RetainedFrameEnv &, bool) {}
+void RetainedGpuRenderer::BindWorldLights(const WorldLightFrame &, uint32_t, bool) {}
 void RetainedGpuRenderer::BeginReplayClRecord() {}
 bool RetainedGpuRenderer::EndReplayClRecord(bool &, float[3]) { return true; }
 bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *, const D3DMATRIX *, float, float, bool, uint32_t, uint32_t *) { return true; }

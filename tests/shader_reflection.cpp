@@ -261,6 +261,7 @@ void TestAllBuiltinShaders()
 	const std::vector<BindingExpect> kRetExpect = {
 		{ "RetainedFrameCB", 0u, 368u },
 		{ "RetainedCsCB",    1u, 48u },
+		{ "WorldLightCB",    5u, 10256u },
 		{ "g_hiZDst0",       0u, 0u },
 		{ "g_hiZDst1",       1u, 0u },
 		{ "g_hiZDst2",       2u, 0u },

@@ -104,6 +104,7 @@ void TexArrayPool::SetMipGenPipeline(ID3D11VertexShader *, ID3D11PixelShader *, 
 bool RetainedGpuRenderer::Init(ID3D11Device *, ID3D11DeviceContext *, bool, bool, bool) { return false; }
 void RetainedGpuRenderer::Shutdown() {}
 void RetainedGpuRenderer::SetNextBatchRawEnv(const RetainedFrameEnv &, bool) {}
+void RetainedGpuRenderer::BindWorldLights(const WorldLightFrame &, uint32_t, bool) {}
 void RetainedGpuRenderer::BeginReplayClRecord() {}
 bool RetainedGpuRenderer::EndReplayClRecord(bool &, float[3]) { return true; }
 bool RetainedGpuRenderer::UpdateReplayClFrameCbs(ID3D11DeviceContext *, const D3DMATRIX *, float, float, bool, uint32_t, uint32_t *) { return true; }

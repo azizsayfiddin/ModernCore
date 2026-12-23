@@ -108,6 +108,7 @@ bool D3D11Executor::ExecuteRetainedOp(CmdOp op, const void *pay, const FrameCmdB
 			RetainedFrameEnv env = c.env;
 			m_retained.SetNextBatchRawEnv(c.env, liveViewOverride != nullptr);
 			if (liveViewOverride) PatchEnvView(env, liveViewOverride, m_replayProjScale);
+			m_retained.BindWorldLights(buf.WorldLights(), buf.FrameSeq(), m_preserveReplayActive);
 			m_retained.ExecuteBatch(env,
 				buf.RetainedDrawsAt(c.itemArenaOff),
 				c.itemCount, m_curRtv, m_curDsv, m_curDsSrv, isReplay, cmdOff);

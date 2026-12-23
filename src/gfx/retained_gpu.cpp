@@ -57,6 +57,11 @@ bool RetainedGpuRenderer::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool
 	}
 	m_curFrameCb = m_frameCbSlots[0];
 
+	const D3D11_BUFFER_DESC worldDesc{sizeof(WorldLightGrid), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+	for (auto &cb : m_worldLightCb) {
+		if (FAILED(m_dev->CreateBuffer(&worldDesc, nullptr, &cb))) { Shutdown(); return false; }
+	}
+
 	D3D11_BUFFER_DESC cscbd{};
 	cscbd.ByteWidth      = (sizeof(RetainedCsCB) + 15u) & ~15u;
 	cscbd.Usage          = D3D11_USAGE_DYNAMIC;
@@ -254,6 +259,8 @@ void RetainedGpuRenderer::Shutdown()
 	rel(m_drawnP0Uav); rel(m_drawnP0Buf);
 	rel(m_visPrevUav); rel(m_visPrevBuf);
 	rel(m_csCb);
+	for (auto &cb : m_worldLightCb) rel(cb);
+	memset(m_worldLightValid, 0, sizeof(m_worldLightValid));
 	for (uint32_t s = 0; s < kFrameCbSlots; ++s) rel(m_frameCbSlots[s]);
 	m_curFrameCb        = nullptr;
 	m_frameCbUsed       = 0u;
@@ -617,6 +624,20 @@ void RetainedGpuRenderer::RunTransparentPass(const FrameCB &baseCb, CompiledRigi
 		m_ctx->PSSetShaderResources(3, 1, &nullSrv);
 	if (st.curEnv && st.curEnv != sentinel)
 		m_ctx->PSSetShaderResources(5, 1, &nullSrv);
+}
+
+// [RenderThread] Keep a light grid with each Sim buffer for replay. Offscreen flushes must not touch the live slot.
+void RetainedGpuRenderer::BindWorldLights(const WorldLightFrame &lights, uint32_t seq, bool preserveReplay)
+{
+	if (!m_ctx) return;
+	const uint32_t slot = preserveReplay ? kRingCount : m_ringIdx;
+	ID3D11Buffer *cb = lights.count ? m_worldLightCb[slot] : nullptr;
+	if (cb && (!m_worldLightValid[slot] || m_worldLightSeq[slot] != seq)) {
+		m_ctx->UpdateSubresource(cb, 0, nullptr, &lights.grid, 0, 0);
+		m_worldLightSeq[slot] = seq;
+		m_worldLightValid[slot] = true;
+	}
+	if (!m_prepSkipDraw) m_ctx->PSSetConstantBuffers(kWorldLightSlot, 1, &cb);
 }
 
 void RetainedGpuRenderer::ExecuteBatch(const RetainedFrameEnv &env, const RetainedDrawSubmit *items, uint32_t count,

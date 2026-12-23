@@ -2,6 +2,7 @@
 #pragma once
 
 #include "retained_shaders.h"
+#include "world_lights.h"
 #include "../core/debug_skin.h"
 #include "tex_array_pool.h"
 
@@ -121,6 +122,7 @@ struct RetainedDrawSubmit {
 
 // Zero-memset POD draw buffer for FrameCmdBuffer (avoids 176B zero-init per draw on SimThread).
 struct RetainedDrawPool {
+	WorldLightFrame     worldLights; // [SimThread -> RenderThread] Immutable until the frame is recycled.
 	RetainedDrawSubmit *ptr = nullptr;
 	uint32_t            cnt = 0u;
 	uint32_t            cap = 0u;
@@ -150,7 +152,7 @@ struct RetainedDrawPool {
 		if (cnt + n > cap) Reserve(cnt + n);
 		if (cnt + n <= cap) { memcpy(ptr + cnt, src, static_cast<size_t>(n) * sizeof(RetainedDrawSubmit)); cnt += n; }
 	}
-	void                       clear() { cnt = 0u; }
+	void                       clear() { cnt = 0u; worldLights.Reset(); }
 	void                       resize(uint32_t n) { if (n <= cap) cnt = n; }
 	uint32_t                   size() const { return cnt; }
 	RetainedDrawSubmit        *data() { return ptr; }
@@ -229,6 +231,7 @@ public:
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp, ID3D11BlendState *bs, ID3D11DepthStencilState *ds, ID3D11RasterizerState *rs) { m_texPool.SetMipGenPipeline(vs, ps, smp, bs, ds, rs); }
 	void Shutdown();
 	void SetContext(ID3D11DeviceContext *ctx) { m_ctx = ctx; }
+	void BindWorldLights(const WorldLightFrame &lights, uint32_t seq, bool preserveReplay);
 	void SetNextBatchRawEnv(const RetainedFrameEnv &rawEnv, bool useLiveView);
 	void BeginReplayClRecord();
 	bool EndReplayClRecord(bool &outHasTrans, float outTransCamPos[3]);
@@ -566,6 +569,10 @@ private:
 	ID3D11Buffer               *m_frameCbSlots[kFrameCbSlots] = {};
 	ID3D11Buffer               *m_curFrameCb                  = nullptr;
 	ID3D11Buffer               *m_csCb                        = nullptr;
+	// [RenderThread] The extra slot isolates offscreen work from the last replayable frame.
+	ID3D11Buffer               *m_worldLightCb[kRingCount + 1] = {};
+	uint32_t                    m_worldLightSeq[kRingCount + 1] = {};
+	bool                        m_worldLightValid[kRingCount + 1] = {};
 	uint32_t                    m_frameCbUsed                 = 0u;
 	uint32_t                    m_frameCbNext                 = 0u;
 	RetainedFrameEnv            m_slotEnvs[kFrameCbSlots]{};

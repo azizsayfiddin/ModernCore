@@ -3,6 +3,8 @@
 #include "draw_rollback.h"
 #include "instance_prelight.h"
 #include "capture_policy.h"
+#include "rigid_lighting.h"
+#include "world_light_overflow.h"
 #include "day_night_batch.h"
 #include "car_envmap.h"
 #include "draw_pass.h"
@@ -61,10 +63,6 @@ int            g_inClumpRender      = 0;
 using capture::g_dev;
 GeometryCache              *g_geomCache = nullptr;
 PedSkinBatcher             *g_skinBatch = nullptr;
-struct RwLightSnap {
-	float amb[3] = { 0.45f, 0.45f, 0.45f }, sun[3] = { 0.0f, 0.0f, 0.0f }, dir[3] = { 0.0f, 0.0f, -1.0f };
-	bool  valid  = false;
-};
 
 struct PendingDrawBuf {
 	mc::gfx::RetainedDrawSubmit *ptr = nullptr; size_t cnt = 0, cap = 0;
@@ -90,7 +88,127 @@ uint32_t    g_sortSeq = 0;
 bool        g_installed = false;
 int         g_sehFaults = 0;
 
-void SampleRwLightsNoSeh(RwLightSnap &out)
+// [SimThread] Resolve the table once from the game's live light-selection routine, after limit adjusters.
+struct PointLightBindings {
+	uintptr_t lights = 0, count = 0;
+};
+
+PointLightBindings ResolvePointLights()
+{
+	const auto readOperand = [](uintptr_t address, uint8_t opcode, uint8_t modrm) -> uintptr_t {
+		uint8_t code[6]{};
+		if (!SafeReadBytes(reinterpret_cast<const void *>(address), code, sizeof(code)) ||
+		    code[0] != opcode || code[1] != modrm) return 0;
+		uint32_t value = 0;
+		memcpy(&value, code + 2, sizeof(value));
+		return value >= 0x10000u ? value : 0u;
+	};
+	const uintptr_t table = readOperand(gta::kPointLightPosLoad, 0xD9, 0x86);
+	const uintptr_t type = readOperand(gta::kPointLightTypeLoad, 0x8A, 0x8E);
+	const uintptr_t count = readOperand(gta::kPointLightCountLoad, 0x8B, 0x0D);
+	if (!table || !count || type != table + offsetof(GamePointLight, type) ||
+	    !IsReadableRange(reinterpret_cast<const void *>(count), sizeof(uint32_t)) ||
+	    !IsReadableRange(reinterpret_cast<const void *>(table), sizeof(GamePointLight))) {
+		LogWarn("WorldLights: unsupported CPointLights layout, using base world lighting");
+		return {};
+	}
+	return {table, count};
+}
+
+const PointLightBindings &LightBindings()
+{
+	static const PointLightBindings src = ResolvePointLights();
+	return src;
+}
+
+using AddLightFn = void(__cdecl *)(uint8_t, rw::RwV3d, rw::RwV3d, float, float, float, float, uint8_t, bool, void *);
+static_assert(sizeof(rw::RwV3d) == 12);
+AddLightFn g_addLight = nullptr;
+std::atomic<DWORD> g_lightThread{0}; // [Atomic: SimThread -> external callers]
+WorldLightOverflow g_overflow;       // [SimThread]
+WorldLightSet g_lightScratch;        // [SimThread]
+
+uint32_t ReadActiveLightCount(uintptr_t address)
+{
+	// Validated once from the game's live load instruction. Avoid VirtualQuery per emitter.
+	__try {
+		return address ? *reinterpret_cast<const uint32_t *>(address) : 0u;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return 0u;
+	}
+}
+
+bool ReadLightCamera(float eye[3])
+{
+	// CPointLights::AddLight uses CPlaceable::GetPosition, before any render-thread reprojection.
+	uintptr_t matrix = 0;
+	if (!SafeReadBytes(reinterpret_cast<const void *>(gta::kTheCamera + 0x14u), &matrix, sizeof(matrix))) return false;
+	const uintptr_t pos = matrix ? matrix + 0x30u : gta::kTheCamera + 4u;
+	if (!SafeReadBytes(reinterpret_cast<const void *>(pos), eye, 3 * sizeof(float))) return false;
+	return ValidLightFloat(eye[0]) && ValidLightFloat(eye[1]) && ValidLightFloat(eye[2]);
+}
+
+void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float radius,
+                             float r, float g, float b, uint8_t fog, bool shadows, void *owner)
+{
+	const bool observe = GetCurrentThreadId() == g_lightThread.load(std::memory_order_relaxed) && g_dev;
+	const uintptr_t counter = observe ? LightBindings().count : 0u;
+	const uint32_t before = ReadActiveLightCount(counter);
+	g_addLight(type, pos, dir, radius, r, g, b, fog, shadows, owner);
+	if (!counter) return;
+	// Native entries up to the GPU budget come from the authoritative table. Observe
+	// later registrations on limit-adjusted clients too, so near lights can displace far ones.
+	const uint32_t kept = (std::min)(before, gfx::kWorldLightCount);
+	if (before < kStockPointLights || (before < gfx::kWorldLightCount && before != ReadActiveLightCount(counter))) {
+		if (g_overflow.nativeCount) g_overflow.Reset();
+		return;
+	}
+	if (type > 1 || !(radius > 0.f) || !g_dev) return;
+	const uint64_t id = g_dev->CurrentFrameId();
+	float eye[3];
+	if (g_overflow.Matches(id, kept)) memcpy(eye, g_overflow.eye, sizeof(eye));
+	else if (!ReadLightCamera(eye)) return;
+	const GamePointLight light{{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, radius, {r, g, b}, 0u, type, fog, uint8_t(shadows), 0u};
+	g_overflow.Add(id, kept, eye, light);
+}
+
+void InstallLightObserver()
+{
+	// First instruction of GTA:SA 1.0 US AddLight loads TheCamera.m_matrix.
+	static constexpr uint8_t expect[] = {0x8B, 0x0D, 0x3C, 0xF0, 0xB6, 0x00};
+	if (!LightBindings().count || !PatchTrampoline(gta::kPointLightAdd, sizeof(expect), expect,
+	                                              reinterpret_cast<void *>(&CaptureAddLight), reinterpret_cast<void **>(&g_addLight)))
+		LogWarn("WorldLights: overflow capture unavailable, using native light list");
+	else
+		LogInfo("WorldLights: overflow capture active (world budget %u)", gfx::kWorldLightCount);
+}
+
+void CaptureWorldLights(gfx::WorldLightFrame &frame)
+{
+	const auto &src = LightBindings();
+	frame.sampled = true;
+	frame.count = 0;
+	const DWORD tid = GetCurrentThreadId();
+	if (tid != g_lightThread.load(std::memory_order_relaxed)) {
+		g_overflow.Reset();
+		g_lightThread.store(tid, std::memory_order_relaxed);
+	}
+	uint32_t count = 0;
+	if (!src.lights || !SafeReadBytes(reinterpret_cast<const void *>(src.count), &count, sizeof(count)) || !count) return;
+	static GamePointLight lights[gfx::kWorldLightCount]; // [SimThread]
+	count = (std::min)(count, gfx::kWorldLightCount);
+	if (!SafeReadBytes(reinterpret_cast<const void *>(src.lights), lights, count * sizeof(*lights))) return;
+	const uint64_t id = g_dev->CurrentFrameId();
+	g_overflow.Build(frame, id, lights, count, g_lightScratch);
+	static bool reported = false;
+	if (!reported && g_overflow.Matches(id, count) && g_overflow.lamps.count) {
+		reported = true;
+		LogInfo("WorldLights: first overflow, native=%u additional=%u rendered=%u",
+		        count, g_overflow.lamps.count, frame.count);
+	}
+}
+
+void SampleRwLightsNoSeh(RwLightSnap &out, bool spatial)
 {
 	out = RwLightSnap{};
 	auto fnGetLtm = reinterpret_cast<FrameGetLtmFn>(gta::kRwFrameGetLtm);
@@ -131,39 +249,9 @@ void SampleRwLightsNoSeh(RwLightSnap &out)
 			}
 		}
 	}
-	// Sample up to 6 extra directional RpLights (CPointLights::GenerateLightsAffectingObject -> streetlamps/point lights
-	// affecting SA-MP Attach Objects & dynamic props, matching PedSkinBatcher, #174).
-	const rw::RpLight *const *pEx = reinterpret_cast<const rw::RpLight *const *>(gta::kLightExtraDirs);
-	float sumDir[3] = { 0.0f, 0.0f, 0.0f }, sumCol[3] = { 0.0f, 0.0f, 0.0f }, wSum = 0.0f;
-	for (int i = 0; i < 6; ++i) {
-		const rw::RpLight *l = pEx[i];
-		if (!l || reinterpret_cast<uintptr_t>(l) < 0x10000u ||
-		    !(l->object.object.flags & rw::kRpLightAtomicsFlag) || !l->object.object.parent)
-			continue;
-		auto *fr = static_cast<rw::RwFrame *>(l->object.object.parent);
-		const rw::RwMatrix *lm = rw::IsFrameLtmClean(fr) ? &fr->ltm : fnGetLtm(fr);
-		const float w = (std::max)((std::max)(l->color.r, l->color.g), l->color.b);
-		if (!lm || !(w > 0.0f)) continue;
-		sumDir[0] += w * lm->at.x; sumDir[1] += w * lm->at.y; sumDir[2] += w * lm->at.z; wSum += w;
-		sumCol[0] += l->color.r;   sumCol[1] += l->color.g;   sumCol[2] += l->color.b;
-	}
-	if (wSum > 0.0f) {
-		const float sunMax = (std::max)(out.sun[0], (std::max)(out.sun[1], out.sun[2]));
-		const float len = sqrtf(sumDir[0] * sumDir[0] + sumDir[1] * sumDir[1] + sumDir[2] * sumDir[2]);
-		if (sunMax < 0.05f && len > 1e-4f) {
-			const float k = (std::min)(len / wSum, 1.0f);
-			out.dir[0] = sumDir[0] / len; out.dir[1] = sumDir[1] / len; out.dir[2] = sumDir[2] / len;
-			out.sun[0] += sumCol[0] * k;  out.sun[1] += sumCol[1] * k;  out.sun[2] += sumCol[2] * k;
-			out.amb[0] += sumCol[0] * (1.0f - k) * 0.5f;
-			out.amb[1] += sumCol[1] * (1.0f - k) * 0.5f;
-			out.amb[2] += sumCol[2] * (1.0f - k) * 0.5f;
-		} else {
-			// When primary directional sun is already active, fold nearby point-light energy into ambient fill.
-			out.amb[0] += sumCol[0] * 0.45f;
-			out.amb[1] += sumCol[1] * 0.45f;
-			out.amb[2] += sumCol[2] * 0.45f;
-		}
-	}
+	// World geometry uses actual light volumes. Per-entity directionals belong to vehicles and characters.
+	const auto *extra = reinterpret_cast<const rw::RpLight *const *>(gta::kLightExtraDirs);
+	AddRigidPointLights(out, spatial, extra, fnGetLtm);
 	out.valid = true;
 }
 
@@ -338,11 +426,14 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	}
 
 	const bool atomicWillBeLit = (geomFlags & rw::kRpGeomLight) != 0;
+	const bool hasNormals = cg->hasNormals && (geomFlags & rw::kRpGeomNormals) != 0;
+	const bool spatial = atomicWillBeLit && UseWorldLights(isCarPipe, PedAttachLock::IsInVehicleRender(),
+	                                                    PedAttachLock::IsInPedRender(), PedAttachLock::IsInPedWeaponRender());
 	RwLightSnap curLights{};
 	uint32_t packedLight = 0u;
 	bool usePackedLight = false;
 	if (atomicWillBeLit) {
-		SampleRwLightsNoSeh(curLights);
+		SampleRwLightsNoSeh(curLights, spatial);
 		if (g_pendingHasLit && g_pendingLights.valid) {
 			if (!TryPackPerDrawLight(g_pendingLights, curLights, packedLight)) {
 				FlushLeafCaptureRigidAndSkinned();
@@ -356,6 +447,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 	}
 
 	auto &draws = g_dev->RetainedDrawStream();
+	if (spatial && !draws.worldLights.sampled) CaptureWorldLights(draws.worldLights);
 	if (draws.cap < 4096u) draws.Reserve(4096u);
 	if (g_pendingCount == 0u) g_pendingStart = draws.size();
 	const uint32_t startCount = draws.size();
@@ -491,6 +583,8 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 			if (usesDn) flags |= 2u;
 		}
 		if (isLit) { flags |= 4u; if (usePackedLight) flags |= 262144u; }
+		if (spatial && draws.worldLights.count && (motionId || draws.worldLights.Intersects(item.boundSphere)))
+			flags |= gfx::kWorldLightBit | (hasNormals ? gfx::kWorldNormalBit : 0u);
 		if (rwAlphaTest || doDualPass) flags |= 8u;
 		if (rs.fogEnable) flags |= 16u;
 		item.flags       = flags;
@@ -1070,6 +1164,8 @@ void FlushLeafCaptureBatch() { FlushLeafCaptureRigidAndSkinned(); FlushIm3DBatch
 
 void OnRetainedDeviceReset()
 {
+	g_lightThread.store(0, std::memory_order_relaxed);
+	g_overflow.Reset();
 	g_pendingStart = 0u; g_pendingCount = 0u; g_sortSeq = 0; g_pendingAlphaDraws.clear();
 	g_pendingHasLit = false; g_pendingLights.valid = false;
 	g_pendingDn = {};
@@ -1083,6 +1179,7 @@ void OnRetainedDeviceReset()
 static void BindLeafCaptureDevice(gfx::ProxyD3D11Device9 *dev)
 {
 	g_dev = dev;
+	g_lightThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
 	dev->SetRetainedCallbacks(&FlushLeafCaptureBatch, &OnRetainedDeviceReset,
 	                          &FlushLeafCaptureIfTransparent, &FlushLeafCaptureIfLit);
 }
@@ -1136,7 +1233,10 @@ bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 	PedAttachLock::Instance().Install(dev);
 
 	g_installed = okDn || okBld || okCar || okMatFx || okDef || okAllInOne || okSkin || okIm3D;
-	if (g_installed) BindLeafCaptureDevice(dev);
+	if (g_installed) {
+		BindLeafCaptureDevice(dev);
+		InstallLightObserver();
+	}
 
 	LogInfo("LeafCapture: installed (DN=%d Bld=%d Car=%d MatFX=%d Def=%d AllInOne=%d Skin=%d Clump=%d Veh=%d Im3D=%d GeomDestroy=%d)",
 	        okDn ? 1 : 0, okBld ? 1 : 0, okCar ? 1 : 0, okMatFx ? 1 : 0, okDef ? 1 : 0,
@@ -1146,6 +1246,8 @@ bool InstallLeafCapture(mc::gfx::ProxyD3D11Device9 *dev)
 
 void ShutdownLeafCapture()
 {
+	g_lightThread.store(0, std::memory_order_relaxed);
+	g_overflow.Reset();
 	if (g_dev) g_dev->SetRetainedCallbacks(nullptr, nullptr);
 	PedAttachLock::Instance().Shutdown();
 	ShutdownIm3DCapture();
