@@ -12,6 +12,8 @@ namespace mc::gfx {
 
 namespace {
 
+constexpr DWORD kD3D9RenderTargets = 4u; // Slots D3D9 addresses. Only the first one can be bound here.
+
 void Identity(D3DMATRIX &m)
 {
 	memset(&m, 0, sizeof(m));
@@ -93,7 +95,7 @@ void BuildFvfDeclElements(DWORD fvf, D3DVERTEXELEMENT9 out[16])
 		off += 4;
 	}
 	const DWORD texCnt = (fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
-	for (DWORD t = 0; t < texCnt && t < 4u; ++t) {
+	for (DWORD t = 0; t < texCnt && t < 8u; ++t) {
 		const DWORD szCode = (fvf >> (16u + t * 2u)) & 3u;
 		BYTE declT = D3DDECLTYPE_FLOAT2;
 		WORD bytes = 8;
@@ -173,6 +175,22 @@ void ProxyD3D11Device9::InitDefaultState()
 	m_rs[D3DRS_SRCBLENDALPHA]            = D3DBLEND_ONE;
 	m_rs[D3DRS_DESTBLENDALPHA]           = D3DBLEND_ZERO;
 	m_rs[D3DRS_BLENDOPALPHA]             = D3DBLENDOP_ADD;
+	// Not used for drawing, but a module that saves and restores states must not write back zeros.
+	m_rs[D3DRS_MULTISAMPLEMASK]          = 0xFFFFFFFFu;
+	m_rs[D3DRS_COLORWRITEENABLE1]        = 0xFu;
+	m_rs[D3DRS_COLORWRITEENABLE2]        = 0xFu;
+	m_rs[D3DRS_COLORWRITEENABLE3]        = 0xFu;
+	m_rs[D3DRS_POINTSIZE]                = FloatBits(1.0f);
+	m_rs[D3DRS_POINTSIZE_MIN]            = FloatBits(1.0f);
+	D3DCAPS9 caps{};
+	GetDeviceCaps(&caps);
+	m_rs[D3DRS_POINTSIZE_MAX]            = FloatBits(caps.MaxPointSize);
+	m_rs[D3DRS_POINTSCALE_A]             = FloatBits(1.0f);
+	m_rs[D3DRS_POSITIONDEGREE]           = D3DDEGREE_CUBIC;
+	m_rs[D3DRS_NORMALDEGREE]             = D3DDEGREE_LINEAR;
+	m_rs[D3DRS_MINTESSELLATIONLEVEL]     = FloatBits(1.0f);
+	m_rs[D3DRS_MAXTESSELLATIONLEVEL]     = FloatBits(1.0f);
+	m_rs[D3DRS_ADAPTIVETESS_Z]           = FloatBits(1.0f);
 
 	memset(m_tss, 0, sizeof(m_tss));
 	for (uint32_t s = 0; s < 4u; ++s) {
@@ -276,6 +294,7 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3DSurface9 *rt)
 {
 	if (idx != 0) {
+		if (!rt && idx < kD3D9RenderTargets) return D3D_OK; // The slot is already empty.
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetMrt);
 		return D3DERR_INVALIDCALL;
 	}
@@ -307,7 +326,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTarget(DWORD idx, IDirect3DSurface9 **pp)
 {
-	if (idx != 0 || !pp) return D3DERR_INVALIDCALL;
+	if (idx >= kD3D9RenderTargets || !pp) return D3DERR_INVALIDCALL;
+	if (idx != 0) { *pp = nullptr; return D3DERR_NOTFOUND; }
 	ApiLockGuard lock(&m_apiLock);
 	*pp = m_curRT;
 	if (m_curRT) m_curRT->AddRef();
