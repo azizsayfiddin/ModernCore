@@ -13,6 +13,13 @@ inline void AppendFvfBlendElements(DWORD fvf, D3DVERTEXELEMENT9 *out, int &n, WO
 	const DWORD values     = (pos - D3DFVF_XYZB1) / 2u + 1u;
 	const bool  hasIndices = pos == D3DFVF_XYZB5 || (fvf & (D3DFVF_LASTBETA_UBYTE4 | D3DFVF_LASTBETA_D3DCOLOR)) != 0;
 	const DWORD weights    = hasIndices ? values - 1u : values;
+	// Direct3D 9 gives this one combination a packed weight and byte indices.
+	if (pos == D3DFVF_XYZB2 && (fvf & D3DFVF_LASTBETA_D3DCOLOR) && !(fvf & D3DFVF_LASTBETA_UBYTE4)) {
+		out[n++] = { 0, off, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_BLENDWEIGHT, 0 };
+		out[n++] = { 0, static_cast<WORD>(off + 4u), D3DDECLTYPE_UBYTE4, 0, D3DDECLUSAGE_BLENDINDICES, 0 };
+		off = static_cast<WORD>(off + 8u);
+		return;
+	}
 	if (weights) {
 		out[n++] = { 0, off, static_cast<BYTE>(D3DDECLTYPE_FLOAT1 + weights - 1u), 0, D3DDECLUSAGE_BLENDWEIGHT, 0 };
 		off = static_cast<WORD>(off + weights * 4u);
