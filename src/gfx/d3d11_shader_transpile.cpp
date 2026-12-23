@@ -793,7 +793,7 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 			continue;
 		}
 		if (op == D3DSIO_LOOP && nParam >= 2) {
-			// defi holds count, start and step. A count set at run time is unknown here, so keep the single pass.
+			// defi holds count, start and step. Counts set at run time are baked in as defi before the draw (ForInts).
 			const uint32_t iIdx = bc[i + 1] & 15u;
 			const int32_t *ic = intConsts[iIdx];
 			const int32_t cnt = intConstDefined[iIdx] ? (std::clamp)(ic[0], 0, 255) : 1;

@@ -213,6 +213,8 @@ void ProxyD3D11Device9::InitDefaultState()
 	m_vsDirtyLo = 256u; m_vsDirtyHi = 0u; m_psDirtyLo = 256u; m_psDirtyHi = 0u;
 	m_vsConstB        = 0;
 	m_psConstB        = 0;
+	memset(m_vsConstI, 0, sizeof(m_vsConstI));
+	memset(m_psConstI, 0, sizeof(m_psConstI));
 	m_needPodSync     = true;
 	m_retainedRsDirty = true;
 }
@@ -268,8 +270,10 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 		cmd.Emit(CmdOp::SetVDecl, CmdSetVDecl{ nullptr });
 		if (m_fvf) cmd.Emit(CmdOp::SetFvf, CmdSetU32{ 0, m_fvf });
 	}
-	if (m_vs) cmd.Retain(m_vs); cmd.Emit(CmdOp::SetVS, CmdSetVS{ m_vs });
-	if (m_ps) cmd.Retain(m_ps); cmd.Emit(CmdOp::SetPS, CmdSetPS{ m_ps });
+	auto *vs = m_vs ? m_vs->ForInts(m_vsConstI) : nullptr;
+	auto *ps = m_ps ? m_ps->ForInts(m_psConstI) : nullptr;
+	if (vs) cmd.Retain(vs); cmd.Emit(CmdOp::SetVS, CmdSetVS{ vs });
+	if (ps) cmd.Retain(ps); cmd.Emit(CmdOp::SetPS, CmdSetPS{ ps });
 	if (m_curPassthroughMotionId != 0u) cmd.Emit(CmdOp::SetPassthroughMotion, CmdSetPassthroughMotion{ m_curPassthroughMotionId });
 }
 
@@ -761,6 +765,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShader(IDirect3DVertexShad
 	auto &cmd = Cmd();
 	if (s) cmd.Retain(s);
 	cmd.Emit(CmdOp::SetVS, CmdSetVS{ s });
+	m_vsIntsDirty = true; MarkShaderIntsDirty();
 	return D3D_OK;
 }
 
@@ -788,6 +793,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShader(IDirect3DPixelShader
 	auto &cmd = Cmd();
 	if (s) cmd.Retain(s);
 	cmd.Emit(CmdOp::SetPS, CmdSetPS{ s });
+	m_psIntsDirty = true; MarkShaderIntsDirty();
 	return D3D_OK;
 }
 
@@ -849,8 +855,55 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantF(UINT startR
 	return D3D_OK;
 }
 
+// An empty dirty range makes the next draw call FlushDirtyShaderConsts, so the draw path needs no extra check.
+void ProxyD3D11Device9::MarkShaderIntsDirty()
+{
+	if (m_vsIntsDirty && m_vs && m_vs->UsesRuntimeInts()) { m_vsDirtyLo = 0u; m_vsDirtyHi = (std::max)(m_vsDirtyHi, uint16_t{ 1u }); }
+	if (m_psIntsDirty && m_ps && m_ps->UsesRuntimeInts()) { m_psDirtyLo = 0u; m_psDirtyHi = (std::max)(m_psDirtyHi, uint16_t{ 1u }); }
+}
+
+static bool StoreIntConsts(int (&dst)[16 * 4], UINT start, const int *data, UINT count)
+{
+	if (start >= 16u) return false;
+	const size_t bytes = (std::min)(count, 16u - start) * 16u;
+	if (memcmp(&dst[start * 4u], data, bytes) == 0) return false;
+	memcpy(&dst[start * 4u], data, bytes);
+	return true;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetVertexShaderConstantI(UINT start, CONST int *data, UINT count)
+{
+	if (!data) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+	if (StoreIntConsts(m_vsConstI, start, data, count)) { m_vsIntsDirty = true; MarkShaderIntsDirty(); }
+	return D3D_OK;
+}
+
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetPixelShaderConstantI(UINT start, CONST int *data, UINT count)
+{
+	if (!data) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+	if (StoreIntConsts(m_psConstI, start, data, count)) { m_psIntsDirty = true; MarkShaderIntsDirty(); }
+	return D3D_OK;
+}
+
 void ProxyD3D11Device9::FlushDirtyShaderConsts()
 {
+	if (m_vsIntsDirty && m_vs && m_vs->UsesRuntimeInts()) {
+		auto *vs = m_vs->ForInts(m_vsConstI);
+		auto &cmd = Cmd();
+		cmd.Retain(vs);
+		cmd.Emit(CmdOp::SetVS, CmdSetVS{ vs });
+	}
+	if (m_psIntsDirty && m_ps && m_ps->UsesRuntimeInts()) {
+		auto *ps = m_ps->ForInts(m_psConstI);
+		auto &cmd = Cmd();
+		cmd.Retain(ps);
+		cmd.Emit(CmdOp::SetPS, CmdSetPS{ ps });
+	}
+	m_vsIntsDirty = m_psIntsDirty = false;
 	auto flushMask = [this](CmdOp op, const float *consts, uint64_t mask[4]) {
 		auto &cmd = Cmd();
 		uint32_t rLo = 256u, rHi = 0u;

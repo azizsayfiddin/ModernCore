@@ -38,7 +38,7 @@ inline const char *D3D9IgnoredCallNote(D3D9IgnoredCall call)
 	case D3D9IgnoredCall::kSetStreamSourceFreq:
 		return "SetStreamSourceFreq(divider != 1) is ignored - D3D9 hardware instancing dividers are not applied";
 	case D3D9IgnoredCall::kSetShaderConstantI:
-		return "Set*ShaderConstantI() is stored for Get* only - runtime integer loop constants are not bound to HLSL";
+		return "Set*ShaderConstantI() between BeginStateBlock and EndStateBlock is applied at once, not recorded";
 	case D3D9IgnoredCall::kSetNPatchMode:
 		return "SetNPatchMode(>0) is ignored - N-patch tessellation is not supported";
 	case D3D9IgnoredCall::kDrawPatch:
