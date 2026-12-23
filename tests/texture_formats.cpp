@@ -125,7 +125,7 @@ int main()
 		{D3DFMT_L16, 2}, {D3DFMT_V8U8, 2}
 	};
 	// Sampled textures need every D3D9 channel, render targets keep the format they are drawn in.
-	if (mc::gfx::GetFormatInfo(D3DFMT_L16, false).srvFmt != DXGI_FORMAT_B8G8R8A8_UNORM ||
+	if (mc::gfx::GetFormatInfo(D3DFMT_L16, false).srvFmt != DXGI_FORMAT_R16G16B16A16_UNORM ||
 	    mc::gfx::GetFormatInfo(D3DFMT_V8U8, false).srvFmt != DXGI_FORMAT_R8G8B8A8_SNORM ||
 	    mc::gfx::GetFormatInfo(D3DFMT_L16, true).texFmt != DXGI_FORMAT_R16_UNORM ||
 	    mc::gfx::GetFormatInfo(D3DFMT_V8U8, true).texFmt != DXGI_FORMAT_R8G8_SNORM) {
