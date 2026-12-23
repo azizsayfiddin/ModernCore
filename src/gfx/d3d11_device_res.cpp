@@ -432,6 +432,31 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateOffscreenPlainSurface(UINT w,
 	return D3D_OK;
 }
 
+HRESULT ProxyD3D11Device9::StretchPlainSurface(D11Surface9 *src, const RECT *srcR, D11Surface9 *dst, const RECT *dstR,
+                                               D3DTEXTUREFILTERTYPE filter)
+{
+	const D3DSURFACE_DESC &s = src->Desc(), &d = dst->Desc();
+	if (s.Pool != D3DPOOL_DEFAULT || d.Pool != D3DPOOL_DEFAULT) return D3DERR_INVALIDCALL;
+	if (!dst->D3DTex()) {
+		// Two CPU surfaces: a plain copy works, scaling and format conversion need a GPU target.
+		const RECT sr = srcR ? *srcR : RECT{ 0, 0, static_cast<LONG>(s.Width), static_cast<LONG>(s.Height) };
+		const RECT dr = dstR ? *dstR : RECT{ 0, 0, static_cast<LONG>(d.Width), static_cast<LONG>(d.Height) };
+		if (sr.right - sr.left != dr.right - dr.left || sr.bottom - sr.top != dr.bottom - dr.top) return D3DERR_INVALIDCALL;
+		const POINT at{ dr.left, dr.top };
+		return UpdateSurface(src, &sr, dst, &at);
+	}
+	IDirect3DTexture9 *tex = nullptr;
+	HRESULT hr = CreateTexture(s.Width, s.Height, 1u, 0u, s.Format, D3DPOOL_DEFAULT, &tex, nullptr);
+	if (FAILED(hr)) return hr;
+	IDirect3DSurface9 *top = nullptr;
+	hr = tex->GetSurfaceLevel(0u, &top);
+	if (SUCCEEDED(hr)) hr = UpdateSurface(src, nullptr, top, nullptr);
+	if (SUCCEEDED(hr)) hr = StretchRect(top, srcR, dst, dstR, filter);
+	if (top) top->Release();
+	tex->Release();
+	return hr;
+}
+
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::UpdateSurface(IDirect3DSurface9 *src, CONST RECT *srcR,
                                                            IDirect3DSurface9 *dst, CONST POINT *dstP)
 {

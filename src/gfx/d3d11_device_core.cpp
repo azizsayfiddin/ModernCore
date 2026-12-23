@@ -1219,6 +1219,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
                                                          IDirect3DSurface9 *dst, CONST RECT *dstR,
                                                          D3DTEXTUREFILTERTYPE filter)
 {
+	if (auto *plain = static_cast<D11Surface9 *>(src); plain && dst && !plain->D3DTex())
+		return StretchPlainSurface(plain, srcR, static_cast<D11Surface9 *>(dst), dstR, filter);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	if (!DrainAsyncUploads()) return D3DERR_OUTOFVIDEOMEMORY;
 	ApiLockGuard lock(&m_apiLock);
@@ -1276,6 +1278,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::StretchRect(IDirect3DSurface9 *src,
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::ColorFill(IDirect3DSurface9 *surf, CONST RECT *rc, D3DCOLOR col)
 {
+	if (auto *plain = static_cast<D11Surface9 *>(surf); plain && !plain->D3DTex()) return plain->ColorFillCpu(rc, col);
 	FlushRetainedIfPending(); FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
 	auto *s = static_cast<D11Surface9 *>(surf);

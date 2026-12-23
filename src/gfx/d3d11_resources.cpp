@@ -879,15 +879,58 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 	return D3D_OK;
 }
 
+static bool IsGdiFormat(D3DFORMAT fmt)
+{
+	switch (fmt) {
+	case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_X8B8G8R8: case D3DFMT_R8G8B8:
+	case D3DFMT_R5G6B5: case D3DFMT_X1R5G5B5: case D3DFMT_A1R5G5B5:
+		return true;
+	default:
+		return false;
+	}
+}
+
+HRESULT D11Surface9::ColorFillCpu(const RECT *rect, D3DCOLOR color)
+{
+	if (m_tex || m_desc.Pool != D3DPOOL_DEFAULT) return D3DERR_INVALIDCALL;
+	const D3DFORMAT fmt = m_desc.Format;
+	uint8_t pixel[4]{};
+	if (fmt == D3DFMT_X8B8G8R8 || fmt == D3DFMT_A8B8G8R8) {
+		const D3DCOLOR swapped = (color & 0xff00ff00u) | ((color >> 16u) & 0xffu) | ((color & 0xffu) << 16u);
+		memcpy(pixel, &swapped, sizeof(swapped));
+	} else if (IsGdiFormat(fmt) || fmt == D3DFMT_A4R4G4B4 || fmt == D3DFMT_X4R4G4B4) {
+		ConvertFromBgra8(fmt, reinterpret_cast<const uint8_t *>(&color), 4, pixel, 4, 1u, 1u);
+	} else {
+		return D3DERR_INVALIDCALL;
+	}
+	const LONG w = static_cast<LONG>(m_desc.Width), h = static_cast<LONG>(m_desc.Height);
+	const RECT r = rect ? RECT{ (std::max)(0L, rect->left), (std::max)(0L, rect->top),
+	                            (std::min)(w, rect->right), (std::min)(h, rect->bottom) }
+	                    : RECT{ 0, 0, w, h };
+	if (r.right <= r.left || r.bottom <= r.top) return D3D_OK;
+	D3DLOCKED_RECT lr{};
+	const HRESULT hr = LockRect(&lr, &r, 0);
+	if (FAILED(hr)) return hr;
+	const size_t bpp = GetFormatInfo(fmt, false).bytesPerPixel;
+	const size_t rowBytes = static_cast<size_t>(r.right - r.left) * bpp;
+	auto *first = static_cast<uint8_t *>(lr.pBits);
+	for (size_t x = 0; x < rowBytes; x += bpp) memcpy(first + x, pixel, bpp);
+	for (LONG y = 1; y < r.bottom - r.top; ++y)
+		memcpy(first + static_cast<size_t>(y) * lr.Pitch, first, rowBytes);
+	return UnlockRect();
+}
+
 HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 {
 	if (!phdc) return D3DERR_INVALIDCALL;
 	*phdc = nullptr;
 	if (FAILED(EnsureSurfaceDc(m_dc, m_dcBmp, m_dcBits, m_desc.Width, m_desc.Height))) return E_FAIL;
 	// Preserve existing surface pixels into the GDI DIB before returning HDC.
-	if ((m_gpuWritten || m_uploadedOnce) && m_dev && m_tex) {
-		if (HasInflightUploads()) m_dev->DrainStaticTexUploads();
-		if ((m_gpuWritten || m_cpuBuf.empty()) && !m_dev->ReadbackSurfaceToCpu(this, "GetDC"))
+	const bool plain = !m_tex && IsGdiFormat(m_desc.Format);
+	if (plain && !EnsureCpuBuf(true)) return E_OUTOFMEMORY;
+	if (plain || ((m_gpuWritten || m_uploadedOnce) && m_dev && m_tex)) {
+		if (!plain && HasInflightUploads()) m_dev->DrainStaticTexUploads();
+		if (!plain && (m_gpuWritten || m_cpuBuf.empty()) && !m_dev->ReadbackSurfaceToCpu(this, "GetDC"))
 			return E_FAIL;
 		if (!m_cpuBuf.empty()) {
 			if (IsXrgbFormat(m_desc.Format)) {
@@ -896,7 +939,7 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 				for (uint32_t y = 0; y < m_desc.Height; ++y)
 					TransferXrgbGdiRow(dst + y * dstPitch, m_cpuBuf.data() + y * static_cast<size_t>(m_cpuPitch),
 					                   m_desc.Width, m_desc.Format == D3DFMT_X8B8G8R8);
-			} else if (m_needsCpuConv) {
+			} else if (m_needsCpuConv || plain) {
 				ConvertToBgra8(m_desc.Format, m_cpuBuf.data(), m_cpuPitch,
 				               static_cast<uint8_t *>(m_dcBits), static_cast<int>(m_desc.Width * 4u),
 				               m_desc.Width, m_desc.Height);
@@ -914,7 +957,24 @@ HRESULT STDMETHODCALLTYPE D11Surface9::GetDC(HDC *phdc)
 
 HRESULT STDMETHODCALLTYPE D11Surface9::ReleaseDC(HDC hdc)
 {
-	if (!hdc || hdc != m_dc || !m_dcBits || !m_dev || !m_tex)
+	if (!hdc || hdc != m_dc || !m_dcBits)
+		return D3D_OK;
+	if (!m_tex && IsGdiFormat(m_desc.Format)) {
+		if (!EnsureCpuBuf(true) || !m_cpuBuf.ensureWritable(true)) return E_OUTOFMEMORY;
+		GdiFlush();
+		const auto *src = static_cast<const uint8_t *>(m_dcBits);
+		const uint32_t srcPitch = m_desc.Width * 4u;
+		if (IsXrgbFormat(m_desc.Format)) {
+			for (uint32_t y = 0; y < m_desc.Height; ++y)
+				TransferXrgbGdiRow(m_cpuBuf.data() + static_cast<size_t>(y) * m_cpuPitch, src + static_cast<size_t>(y) * srcPitch,
+				                   m_desc.Width, m_desc.Format == D3DFMT_X8B8G8R8);
+		} else {
+			ConvertFromBgra8(m_desc.Format, src, static_cast<int>(srcPitch), m_cpuBuf.data(), m_cpuPitch, m_desc.Width, m_desc.Height);
+		}
+		m_keepCpuBuf = true; // This is the only copy of the pixels.
+		return D3D_OK;
+	}
+	if (!m_dev || !m_tex)
 		return D3D_OK;
 	// Win32 GDI clears the alpha byte of 32bpp DIBs to 0; force opaque alpha for X*/opaque formats.
 	const bool forceOpaque = (m_desc.Format == D3DFMT_R5G6B5   || m_desc.Format == D3DFMT_X1R5G5B5 ||

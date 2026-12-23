@@ -324,6 +324,8 @@ public:
 	HRESULT STDMETHODCALLTYPE UnlockRect() override;
 	HRESULT STDMETHODCALLTYPE GetDC(HDC *phdc) override;
 	HRESULT STDMETHODCALLTYPE ReleaseDC(HDC hdc) override;
+	// Offscreen-plain surfaces have no GPU texture, their pixels live in m_cpuBuf only.
+	HRESULT ColorFillCpu(const RECT *rect, D3DCOLOR color);
 
 	void UpdateMainTargets(ID3D11Texture2D *tex, ID3D11RenderTargetView *rtv,
 	                       ID3D11DepthStencilView *dsv, ID3D11ShaderResourceView *srv,
