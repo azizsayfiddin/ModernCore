@@ -1149,12 +1149,12 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	return D3D_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetBackBuffer(UINT, UINT, D3DBACKBUFFER_TYPE, IDirect3DSurface9 **pp)
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetBackBuffer(UINT swapChain, UINT idx, D3DBACKBUFFER_TYPE, IDirect3DSurface9 **pp)
 {
 	if (!pp) return D3DERR_INVALIDCALL;
-	*pp = m_mainColor;
-	if (m_mainColor) m_mainColor->AddRef();
-	return m_mainColor ? D3D_OK : D3DERR_INVALIDCALL;
+	*pp = (swapChain == 0u && idx < (std::max)(1u, m_pp.BackBufferCount)) ? m_mainColor : nullptr; // Callers count buffers until this fails.
+	if (*pp) (*pp)->AddRef();
+	return *pp ? D3D_OK : D3DERR_INVALIDCALL;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Clear(DWORD count, CONST D3DRECT *rects, DWORD flags, D3DCOLOR color, float z, DWORD stencil)
