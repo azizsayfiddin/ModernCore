@@ -2,6 +2,7 @@
 #include "d3d11_device9.h"
 #include "d3d11_formats.h"
 #include "front_buffer.h"
+#include "raster_status.h"
 #include "swapchain_transition.h"
 #include "d3d11_state_block.h"
 #include "d3d9_bridge.h"
@@ -592,8 +593,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCreationParameters(D3DDEVICE_CRE
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRasterStatus(UINT, D3DRASTER_STATUS *p)
 {
 	if (!p) return D3DERR_INVALIDCALL;
-	p->InVBlank = TRUE;
-	p->ScanLine = 0;
+	static std::atomic<uint32_t> s_calls{0};
+	LARGE_INTEGER now{}, freq{};
+	QueryPerformanceCounter(&now); QueryPerformanceFrequency(&freq);
+	*p = SimulateRasterStatus(s_calls.fetch_add(1u, std::memory_order_relaxed), now.QuadPart, freq.QuadPart, GetDisplayRefreshHz(), m_pp.BackBufferHeight);
 	return D3D_OK;
 }
 
