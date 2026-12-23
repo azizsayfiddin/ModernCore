@@ -681,48 +681,47 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateQuery(D3DQUERYTYPE type, IDir
 	return D3D_OK;
 }
 
-void ProxyD3D11Device9::RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
-                                           const void *data, uint32_t size, bool isDyn, bool discard)
+bool ProxyD3D11Device9::RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
+                                           const void *data, uint32_t size)
 {
-	if (__readfsdword(0x24u) != m_simThreadId) {
-		if (!owner || !buf || !data || size == 0) return;
-		AsyncUploadOp op{};
-		op.kind = AsyncUploadKind::Vb; op.owner = owner; op.buf = buf;
-		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
-		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
-		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
-		return;
-	}
-	ApiLockGuard lock(&m_apiLock);
-	FlushArenaIfNearFull(size);
-	auto &cmd = Cmd();
-	const uint32_t aOff = cmd.AllocArena(data, size);
-	if (aOff == FrameCmdBuffer::kInvalidArenaOff) return;
-	cmd.Retain(owner); if (!m_savedMainCmd && owner) owner->m_mainCmdWriteFrame = m_frameId.load(std::memory_order_relaxed);
-	CmdUploadBuffer c{ buf, off, aOff, size, isDyn ? 1u : 0u, discard ? 1u : 0u };
-	cmd.Emit(CmdOp::UploadBuffer, c);
+	return RecordOrQueueBuffer(AsyncUploadKind::Vb, owner, buf, off, data, size);
 }
 
-void ProxyD3D11Device9::RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
-                                           const void *data, uint32_t size, bool isDyn, bool discard)
+bool ProxyD3D11Device9::RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
+                                           const void *data, uint32_t size)
 {
-	if (__readfsdword(0x24u) != m_simThreadId) {
-		if (!owner || !buf || !data || size == 0) return;
-		AsyncUploadOp op{};
-		op.kind = AsyncUploadKind::Ib; op.owner = owner; op.buf = buf;
-		op.a = off; op.e = size; op.f0 = isDyn ? 1u : 0u; op.f1 = discard ? 1u : 0u;
-		op.data.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
-		m_asyncUploads.PushRetainingOwner(std::move(op), *owner);
-		return;
-	}
+	return RecordOrQueueBuffer(AsyncUploadKind::Ib, owner, buf, off, data, size);
+}
+
+template<class Buffer>
+bool ProxyD3D11Device9::RecordOrQueueBuffer(AsyncUploadKind kind, Buffer *owner, ID3D11Buffer *buf, uint32_t off,
+                                            const void *data, uint32_t size)
+{
+	if (!owner || !buf || !data || size == 0) return false;
+	// Writes queued earlier go first, so a newer one cannot overtake them.
+	if (__readfsdword(0x24u) == m_simThreadId && DrainAsyncUploads() && SubmitBufferUpload(owner, buf, off, data, size))
+		return true;
+	AsyncUploadOp op{};
+	op.kind = kind; op.owner = owner; op.buf = buf; op.a = off;
+	if (!op.bytes.allocate(size, false)) { LogWarn("Async buffer allocation failed (%u bytes)", size); return false; }
+	memcpy(op.bytes.data(), data, size);
+	return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, size);
+}
+
+template<class Buffer>
+bool ProxyD3D11Device9::SubmitBufferUpload(Buffer *owner, ID3D11Buffer *buf, uint32_t off, const void *data, uint32_t size)
+{
 	ApiLockGuard lock(&m_apiLock);
 	FlushArenaIfNearFull(size);
 	auto &cmd = Cmd();
 	const uint32_t aOff = cmd.AllocArena(data, size);
-	if (aOff == FrameCmdBuffer::kInvalidArenaOff) return;
-	cmd.Retain(owner); if (!m_savedMainCmd && owner) owner->m_mainCmdWriteFrame = m_frameId.load(std::memory_order_relaxed);
-	CmdUploadBuffer c{ buf, off, aOff, size, isDyn ? 1u : 0u, discard ? 1u : 0u };
-	cmd.Emit(CmdOp::UploadBuffer, c);
+	if (aOff == FrameCmdBuffer::kInvalidArenaOff) return false;
+	const size_t before = cmd.CmdBytes();
+	cmd.Retain(owner);
+	cmd.Emit(CmdOp::UploadBuffer, CmdUploadBuffer{ buf, off, aOff, size, 0u, 0u });
+	if (cmd.CmdBytes() == before) return false;
+	if (!m_savedMainCmd) owner->m_mainCmdWriteFrame = m_frameId.load(std::memory_order_relaxed);
+	return true;
 }
 
 bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
@@ -739,8 +738,8 @@ bool ProxyD3D11Device9::RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *t
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch;
 		op.f0 = texFl;
-		if (!op.texData.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
-		memcpy(op.texData.data(), data, bytes);
+		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async texture allocation failed (%u bytes)", bytes); return false; }
+		memcpy(op.bytes.data(), data, bytes);
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
@@ -823,8 +822,8 @@ bool ProxyD3D11Device9::RecordUploadTex2DConverted(D11Surface9 *owner, ID3D11Tex
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowPitch; op.f0 = texFl;
-		if (!op.texData.allocate(bytes, false)) { LogWarn("Async conversion allocation failed (%u bytes)", bytes); return false; }
-		ConvertToBgra8(srcFmt, src, srcPitch, op.texData.data(), static_cast<int>(rowPitch), w, h);
+		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async conversion allocation failed (%u bytes)", bytes); return false; }
+		ConvertToBgra8(srcFmt, src, srcPitch, op.bytes.data(), static_cast<int>(rowPitch), w, h);
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
@@ -876,8 +875,8 @@ bool ProxyD3D11Device9::RecordUploadTex2DRows(D11Surface9 *owner, ID3D11Texture2
 		AsyncUploadOp op{};
 		op.kind = AsyncUploadKind::Tex2D; op.owner = owner; op.tex = tex;
 		op.a = subres; op.b = x; op.c = y; op.d = (w & 0xFFFFu) | (h << 16u); op.e = rowBytes; op.f0 = texFl;
-		if (!op.texData.allocate(bytes, false)) { LogWarn("Async row allocation failed (%u bytes)", bytes); return false; }
-		for (uint32_t row = 0; row < h; ++row) memcpy(op.texData.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
+		if (!op.bytes.allocate(bytes, false)) { LogWarn("Async row allocation failed (%u bytes)", bytes); return false; }
+		for (uint32_t row = 0; row < h; ++row) memcpy(op.bytes.data() + static_cast<size_t>(row) * rowBytes, src + static_cast<size_t>(row) * static_cast<size_t>(srcPitch), rowBytes);
 		return m_asyncUploads.PushRetainingOwner(std::move(op), *owner, bytes);
 	}
 	if (!DrainAsyncUploads()) return false;
@@ -947,13 +946,19 @@ bool ProxyD3D11Device9::DrainAsyncUploads()
 			switch (op.kind) {
 			case AsyncUploadKind::Vb: {
 				auto *vb = static_cast<D11VertexBuffer9 *>(op.owner);
-				RecordUploadBuffer(vb, op.buf, op.a, op.data.data(), op.e, op.f0 != 0, op.f1 != 0);
+				if (!SubmitBufferUpload(vb, op.buf, op.a, op.bytes.data(), static_cast<uint32_t>(op.bytes.size()))) {
+					m_asyncUploads.Retry(ops);
+					return false;
+				}
 				vb->ReleasePrivate();
 				break;
 			}
 			case AsyncUploadKind::Ib: {
 				auto *ib = static_cast<D11IndexBuffer9 *>(op.owner);
-				RecordUploadBuffer(ib, op.buf, op.a, op.data.data(), op.e, op.f0 != 0, op.f1 != 0);
+				if (!SubmitBufferUpload(ib, op.buf, op.a, op.bytes.data(), static_cast<uint32_t>(op.bytes.size()))) {
+					m_asyncUploads.Retry(ops);
+					return false;
+				}
 				ib->ReleasePrivate();
 				break;
 			}
@@ -962,14 +967,14 @@ bool ProxyD3D11Device9::DrainAsyncUploads()
 				const bool bc = (op.f0 & 1u) != 0;
 				const uint32_t h = op.d >> 16u;
 				const uint32_t rows = bc ? (h + 3u) / 4u : h;
-				if (static_cast<uint64_t>(rows) * op.e == op.texData.size()) {
-					if (!SubmitTextureUpload(s, op.tex, op.a, op.b, op.c, op.d & 0xFFFFu, h, op.texData.data(),
-					                    op.e, static_cast<uint32_t>(op.texData.size()), op.f0, &op.texData)) {
+				if (static_cast<uint64_t>(rows) * op.e == op.bytes.size()) {
+					if (!SubmitTextureUpload(s, op.tex, op.a, op.b, op.c, op.d & 0xFFFFu, h, op.bytes.data(),
+					                    op.e, static_cast<uint32_t>(op.bytes.size()), op.f0, &op.bytes)) {
 						m_asyncUploads.Retry(ops);
 						return false;
 					}
 				} else
-					LogWarn("Async texture upload size mismatch (%u rows, pitch %u, %zu bytes)", rows, op.e, op.texData.size());
+					LogWarn("Async texture upload size mismatch (%u rows, pitch %u, %zu bytes)", rows, op.e, op.bytes.size());
 				s->ReleasePrivate();
 				break;
 			}
