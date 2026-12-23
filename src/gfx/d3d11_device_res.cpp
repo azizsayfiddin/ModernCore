@@ -166,9 +166,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
 		sd.Format = fi.srvFmt; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = mips;
-		if (loss.Observe(dev, dev->CreateShaderResourceView(tex, &sd, &srv))) {
+		const HRESULT hrSrv = dev->CreateShaderResourceView(tex, &sd, &srv);
+		if (loss.Observe(dev, hrSrv)) {
 			tex->Release();
 			return D3DERR_DEVICELOST;
+		}
+		if (FAILED(hrSrv) || !srv) {
+			if (ShouldLogAnomaly(Diag().texCreateFail, 16u))
+				LogWarn("CreateTexture: CreateShaderResourceView failed (%ux%u fmt=0x%X hr=0x%08X)",
+				        w, h, static_cast<unsigned>(fmt), static_cast<unsigned>(hrSrv));
+			tex->Release();
+			return TextureCreateError(hrSrv);
 		}
 		if (wantMip0) {
 			sd.Texture2D.MipLevels = 1u;
