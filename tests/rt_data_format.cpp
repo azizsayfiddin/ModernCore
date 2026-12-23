@@ -52,17 +52,23 @@ int main()
 	cmd->Reset(1);
 	Attach(Fixture{}, *dev, warp, cmd);
 
-	IDirect3DSurface9 *rt = nullptr, *other = nullptr, *same = nullptr;
-	if (FAILED(dev->CreateRenderTarget(8, 8, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
-	    FAILED(dev->CreateOffscreenPlainSurface(8, 8, D3DFMT_R5G6B5, D3DPOOL_SYSTEMMEM, &other, nullptr)) ||
-	    FAILED(dev->CreateOffscreenPlainSurface(8, 8, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &same, nullptr))) return 3;
-	const HRESULT hr = dev->GetRenderTargetData(rt, other);
-	std::printf("hr=0x%08X\n", static_cast<unsigned>(hr));
-	Check(hr == D3DERR_INVALIDCALL, "32-bit pixels are not copied into a 16-bit surface");
-	Check(SUCCEEDED(dev->GetRenderTargetData(rt, same)), "the same format still works");
-	other->Release();
-	same->Release();
-	rt->Release();
+	const D3DFORMAT formats[] = { D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_R5G6B5 };
+	for (const D3DFORMAT from : formats)
+		for (const D3DFORMAT to : formats) {
+			// Reading 16-bit pixels back needs the render thread, which this test does not have.
+			if (from == D3DFMT_R5G6B5 && to == from) continue;
+			IDirect3DSurface9 *rt = nullptr, *out = nullptr;
+			if (FAILED(dev->CreateRenderTarget(8, 8, from, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)) ||
+			    FAILED(dev->CreateOffscreenPlainSurface(8, 8, to, D3DPOOL_SYSTEMMEM, &out, nullptr))) return 3;
+			// The same table as the Direct3D 9 runtime returns.
+			const HRESULT want = from == to ? D3D_OK : D3DERR_INVALIDCALL;
+			const HRESULT hr = dev->GetRenderTargetData(rt, out);
+			char name[64];
+			std::snprintf(name, sizeof(name), "%d -> %d returned 0x%08X", from, to, static_cast<unsigned>(hr));
+			Check(hr == want, name);
+			out->Release();
+			rt->Release();
+		}
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);
