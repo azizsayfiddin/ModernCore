@@ -508,7 +508,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::TestCooperativeLevel()
 {
 	const HRESULT hr = m_presenter.EvaluateCooperativeLevel();
 	// The game calls Reset again only when told to, even if the GPU itself is fine.
-	return (hr == D3D_OK && m_resetFailed) ? D3DERR_DEVICENOTRESET : hr;
+	return (hr == D3D_OK && m_resetFailed.load(std::memory_order_relaxed)) ? D3DERR_DEVICENOTRESET : hr;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
@@ -637,9 +637,9 @@ HRESULT ProxyD3D11Device9::ResetInternal(D3DPRESENT_PARAMETERS *pPP)
 		return D3DERR_DEVICELOST;
 	}
 	if (m_retainedResetFn) m_retainedResetFn();
-	m_resetFailed = true; // stays set if ResetLocked faults
+	m_resetFailed.store(true, std::memory_order_relaxed); // Stays set if ResetLocked faults.
 	const HRESULT hr = m_resetDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return ResetLocked(pPP); });
-	m_resetFailed = FAILED(hr);
+	m_resetFailed.store(FAILED(hr), std::memory_order_relaxed);
 	return hr;
 }
 
