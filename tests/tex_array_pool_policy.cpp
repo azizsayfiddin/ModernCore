@@ -94,6 +94,13 @@ int main()
 	Expect(Make(8u, 8u, 4u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 8x8 is below the 16px floor");
 	Expect(Make(1024u, 1024u, 11u, DXGI_FORMAT_B8G8R8A8_UNORM), false, "BGRA8 1024x1024 exceeds the 512 cap");
 
+	// Single-level textures that get mips: road sign lines are 128x16, smaller ones are icons and gradients.
+	const auto mipGen = [](UINT w, UINT h, bool want) {
+		if (IsMipGenSize(w, h) != want) { ++g_failures; printf("  FAIL: mips for %ux%u (want %d)\n", w, h, want ? 1 : 0); }
+	};
+	mipGen(128u, 16u, true); mipGen(256u, 256u, true); mipGen(512u, 512u, true);
+	mipGen(128u, 8u, false); mipGen(1024u, 256u, false); mipGen(300u, 256u, false);
+
 	// Anything the pool cannot copy safely.
 	Expect(Make(256u, 256u, 9u, DXGI_FORMAT_BC1_UNORM, 1u, 1u, D3D11_BIND_RENDER_TARGET), false,
 	       "render targets stay on the direct SRV fallback");

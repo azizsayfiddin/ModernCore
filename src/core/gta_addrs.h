@@ -21,6 +21,11 @@ constexpr uintptr_t kConstructRenderList       = 0x005556E0u;
 constexpr uintptr_t kIdleConstructRenderCall   = 0x0053E9F9u;
 constexpr uintptr_t kIdleProcessPedsAfterPreRenderCall = 0x0053EA03u;
 constexpr uintptr_t kIdleRenderEffectsCall     = 0x0053EAD3u;
+constexpr uintptr_t kSceneRenderRoadsCall      = 0x0053DFD3u;
+constexpr uintptr_t kSceneRenderObjectsCall    = 0x0053DFDDu; // CRenderer::RenderEverythingBarRoads
+constexpr uintptr_t kEntityRenderSignCall      = 0x005342F9u; // CCustomRoadsignMgr::RenderRoadsignAtomic
+constexpr uintptr_t kDeActivateDirectional     = 0x00735C70u;
+constexpr uintptr_t kSetAmbientColours         = 0x00735D30u;
 constexpr uintptr_t kRsGlobalMaximumWidth      = 0x00C17044u;
 constexpr uintptr_t kRsGlobalMaxFps            = 0x00C1704Cu;
 

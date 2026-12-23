@@ -127,7 +127,7 @@ void D3D11Executor::BuildWorldMips()
 	const uint32_t now = GetTickCount();
 	if (wm.srv && wm.rev != m_mipRev) m_mipOwner->DropWorldMips();
 	if (wm.rev != m_mipRev) { wm.rev = m_mipRev; wm.sinceTick = now; return; } // wait until the content settles
-	if (wm.srv || !m_retainedReady || !m_retained.CanBuildMippedCopy() || !m_tex[0] || now - wm.sinceTick < 100u) return;
+	if (wm.srv || !m_cbTexLight[0] || !m_cbTexLight[1] || !m_retainedReady || !m_retained.CanBuildMippedCopy() || !m_tex[0] || now - wm.sinceTick < 100u) return;
 	if (now != m_mipBuildTick) { m_mipBuildTick = now; m_mipBuilds = 0u; }
 	const uint32_t capBytes = std::clamp(m_adapterVramMb / 8u, 32u, 384u) << 20;
 	if (m_mipBuilds >= 8u || D11Texture9::s_worldMipBytes.load(std::memory_order_relaxed) + m_mipOwner->WorldMipBytes() > capBytes) return;
@@ -599,6 +599,11 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 		}
 	}
 	const uint32_t vsMask = useCustomVs ? m_vs->Compiled().samplerMask : 0u;
+	const bool worldTex = g_cfg.worldMips && !isRhw && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
+	// The mipped copy is for the world only: a flat draw of the same texture keeps the original texels.
+	const uint8_t texLight = (worldTex && m_tex[0] != m_tex0Bare) ? 1u : 0u;
+	if (texLight != m_wantTexLight) { m_wantTexLight = texLight; m_dirtyFlags |= 0x0100u; }
+	if (!prepSkip && texLight != m_boundTexLight && m_cbTexLight[texLight]) { m_ctx->PSSetConstantBuffers(4, 1, &m_cbTexLight[texLight]); m_boundTexLight = texLight; }
 	if ((m_dirtyFlags & 0x0100u) || m_boundVertexMask != vsMask) {
 		const uint32_t usedTexMask = useCustomPs
 			? psSamplers
@@ -618,7 +623,7 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 				}
 				continue;
 			}
-			bindTex[s] = m_tex[s];
+			bindTex[s] = (s == 0 && !texLight) ? m_tex0Bare : m_tex[s];
 		}
 		int firstDiff = -1, lastDiff = -1;
 		bool wantRoDsv = false;
@@ -895,7 +900,6 @@ void D3D11Executor::BindPipelineForDraw(bool isReplay, uint32_t cmdOff, D3DPRIMI
 
 	if (!isReplay && !m_preserveReplayActive && m_cbReplayValid && (didAllocNewCb || didRecordCb))
 		m_cbReplayCache.push_back(recCb);
-	const bool worldTex = g_cfg.worldMips && !isRhw && m_rs[D3DRS_ZENABLE] != 0u && m_curDsv && m_smp[0][D3DSAMP_MINFILTER] >= D3DTEXF_LINEAR;
 	if (worldTex && m_mipOwner && !(m_mipFlags & CmdSetTexture::kFullMips) && !isReplay && !m_recordingReplayCl) BuildWorldMips();
 	if (prepSkip) return;
 	const uint8_t mipMode = !(worldTex && (m_mipFlags & CmdSetTexture::kFullMips)) ? 0u :

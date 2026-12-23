@@ -19,7 +19,7 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 18u; // v18: fix vs_1_1 implicit a0.x relative const addressing (no extra relTok DWORD) + floor() on mov a0.x.
+constexpr uint32_t kShaderCacheVer   = 19u; // v19: t0 may be an sRGB copy; v18: fix vs_1_1 implicit a0.x relative const addressing (no extra relTok DWORD) + floor() on mov a0.x.
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -1118,7 +1118,10 @@ bool TranspileD3D9Shader(ID3D11Device *dev, const DWORD *bc, size_t dwords, Tran
 		        "\to.pos = float4(oPos.x, oPos.y, oPos.w - oPos.z, oPos.w);\n\treturn o;\n}\n";
 	} else {
 		if (out.samplerMask != 0u)
-			hlsl += "float4 _mcTexFix(float4 v, uint b) { if ((psMeta.w & b) == 0u) return v; float z = 1.0f - v.x; return float4(z, z, z, 1.0f); }\n";
+			hlsl += "cbuffer D3D9PsTexLight : register(b4) { float4 psTexLight; };\n"
+			        "float4 _mcTexFix(float4 v, uint b) {\n"
+			        "\tif (b == 1u && psTexLight.x > 0.5f) v.rgb = v.rgb <= 0.0031308f ? v.rgb * 12.92f : 1.055f * pow(abs(v.rgb), 1.0f / 2.4f) - 0.055f;\n"
+			        "\tif ((psMeta.w & b) == 0u) return v; float z = 1.0f - v.x; return float4(z, z, z, 1.0f); }\n";
 		std::string psBody; psBody.reserve(body.size() + 1024);
 		psBody += "float4 main(VsToPs inp"; if (usesVFace) psBody += ", bool isFrontFace : SV_IsFrontFace"; if (psWroteDepth) psBody += ", out float _mcDepth : SV_Depth"; psBody += ") : SV_TARGET {\n";
 		psBody += "\tfloat4 r0=0,r1=0,r2=0,r3=0,r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0,r12=0,r13=0,r14=0,r15=0;\n"

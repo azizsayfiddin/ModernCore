@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 // A distant wall with a fine single-level texture has to keep its look while it moves by parts of a pixel.
+// Run with any argument to use WARP.
 #pragma comment(lib, "build/obj/moderncore_test.lib")
 #pragma comment(lib, "delayimp.lib")
 #pragma comment(lib, "user32.lib")
@@ -17,8 +18,9 @@
 #include "gfx/d3d11_cmd_stream.h"
 #include "gfx/d3d11_resources.h"
 
+#include <d3dcompiler.h>
+
 #include <algorithm>
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -29,6 +31,7 @@ using namespace mc::gfx;
 namespace {
 
 constexpr uint32_t kRt = 128u, kTex = 256u;
+double Light(int code) { const double c = code / 255.0; return 255.0 * (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)); }
 struct Vert { float x, y, z, u, v; };
 
 struct Scene {
@@ -38,6 +41,8 @@ struct Scene {
 	std::unique_ptr<D3D11Executor> exec = std::make_unique<D3D11Executor>();
 	std::unique_ptr<FrameCmdBuffer> cmd = std::make_unique<FrameCmdBuffer>();
 	D11Texture9 *tex = nullptr; D11VertexDecl9 *decl = nullptr;
+	D11PixelShader9 *ps = nullptr; // null = fixed function
+	float texelsPerPx = 4.0f;
 	uint32_t seq = 0;
 
 	// Returns the green channel of the middle row.
@@ -56,11 +61,11 @@ struct Scene {
 			cmd->Emit(CmdOp::SetSampler, CmdSetStageU32{ 0, uint32_t(kv.first), kv.second });
 		const D3DMATRIX id{ { { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 } } };
 		for (auto t : { D3DTS_VIEW, D3DTS_PROJECTION, D3DTS_WORLD }) cmd->Emit(CmdOp::SetTransform, CmdSetTransform{ uint32_t(t), id });
-		cmd->Emit(CmdOp::SetVDecl, CmdSetVDecl{ decl }); cmd->Emit(CmdOp::SetVS, CmdSetVS{ nullptr }); cmd->Emit(CmdOp::SetPS, CmdSetPS{ nullptr });
+		cmd->Emit(CmdOp::SetVDecl, CmdSetVDecl{ decl }); cmd->Emit(CmdOp::SetVS, CmdSetVS{ nullptr }); cmd->Emit(CmdOp::SetPS, CmdSetPS{ ps });
 		CmdSetTexture st{ 0, srv, src, 0 };
 		st.mipFlags = tex->MipFlags(); st.mipRev = tex->ContentRevision(); st.mipOwner = tex->WantsWorldMips() ? tex : nullptr;
 		cmd->Emit(CmdOp::SetTexture, st);
-		const float du = shiftPx * 4.0f / kTex, n = kRt * 4.0f / kTex; // 4 texels per pixel
+		const float du = shiftPx * texelsPerPx / kTex, n = kRt * texelsPerPx / kTex;
 		const Vert v[4] = { { -1, 1, 0.5f, du, 0 }, { 1, 1, 0.5f, du + n, 0 }, { -1, -1, 0.5f, du, n }, { 1, -1, 0.5f, du + n, n } };
 		cmd->Emit(CmdOp::DrawUP, CmdDrawUP{ D3DPT_TRIANGLESTRIP, 2, cmd->AllocArena(v, sizeof(v)), sizeof(v), sizeof(Vert) });
 		exec->Execute(*cmd, false, nullptr, rtv);
@@ -79,13 +84,13 @@ struct Scene {
 	double Shimmer(bool world, bool replay, double *mean = nullptr)
 	{
 		constexpr uint32_t kWin = 16u;
-		int lo[kRt / kWin], hi[kRt / kWin]; double avg = 0.0, sum = 0.0;
-		for (uint32_t w = 0; w < kRt / kWin; ++w) { lo[w] = INT_MAX; hi[w] = 0; }
+		double lo[kRt / kWin], hi[kRt / kWin]; double avg = 0.0, sum = 0.0;
+		for (uint32_t w = 0; w < kRt / kWin; ++w) { lo[w] = 1e9; hi[w] = 0.0; }
 		for (int i = 0; i < 20; ++i) {
 			const std::vector<int> row = Draw(i * 0.1f, world, replay);
 			for (uint32_t w = 0; w < kRt / kWin; ++w) {
-				int light = 0;
-				for (uint32_t x = 0; x < kWin; ++x) light += row[w * kWin + x];
+				double light = 0.0;
+				for (uint32_t x = 0; x < kWin; ++x) light += Light(row[w * kWin + x]);
 				lo[w] = (std::min)(lo[w], light); hi[w] = (std::max)(hi[w], light); avg += light;
 			}
 		}
@@ -95,12 +100,29 @@ struct Scene {
 	}
 };
 
+// Bright lines, two texels wide, at a distance where texels and pixels have about the same size (window bars far down
+// the street). Returns the least light they give while they slide over the pixel grid, relative to the most.
+double LineKeeps(Scene &s, float texelsPerPx)
+{
+	double lo = 1e9, hi = 0.0;
+	s.texelsPerPx = texelsPerPx;
+	const double back = Light(0x20);
+	for (int i = 0; i < 20; ++i) {
+		const std::vector<int> row = s.Draw(i * 0.05f, true, false);
+		double sum = 0.0;
+		for (int code : row) sum += (std::max)(0.0, Light(code) - back);
+		lo = (std::min)(lo, sum); hi = (std::max)(hi, sum);
+	}
+	s.texelsPerPx = 4.0f;
+	return hi > 0.0 ? lo / hi : 0.0;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **)
 {
 	Scene s;
-	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &s.dev, nullptr, &s.ctx))) {
+	if (FAILED(D3D11CreateDevice(nullptr, argc > 1 ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &s.dev, nullptr, &s.ctx))) {
 		puts("world_mips: SKIPPED (no hardware device)"); return 0;
 	}
 	std::vector<uint32_t> px(kTex * kTex);
@@ -152,6 +174,28 @@ int main()
 	check(mip < bare * 0.25 && replayed < bare * 0.25, "still shimmers");
 	check(fabs(flat - flatAfter) < 0.01, "2D draw changed");
 	check(fabs(bareMean - mipMean) < 6.0, "brightness changed");
+	const std::vector<int> ffpRow = s.Draw(0.3f, true, false);
+	const double keepFfp = LineKeeps(s, 1.0f);
+	{ // the same wall through a translated D3D9 shader, the way SkyGFX draws buildings
+		const char *src = "sampler2D t : register(s0); float4 main(float2 uv : TEXCOORD0) : COLOR0 { return tex2D(t, uv); }";
+		ID3DBlob *code = nullptr;
+		TranspiledShader ts{};
+		if (SUCCEEDED(D3DCompile(src, strlen(src), nullptr, nullptr, nullptr, "main", "ps_2_0", 0, 0, &code, nullptr)) && code) {
+			const auto *dw = static_cast<const DWORD *>(code->GetBufferPointer());
+			if (TranspileD3D9Shader(s.dev, dw, code->GetBufferSize() / 4u, ts) && ts.ps)
+				s.ps = new D11PixelShader9(nullptr, dw, code->GetBufferSize() / 4u, std::move(ts));
+			code->Release();
+		}
+	}
+	check(s.ps != nullptr, "pixel shader not translated");
+	const std::vector<int> psRow = s.Draw(0.3f, true, false);
+	const double keepPs = LineKeeps(s, 1.0f);
+	s.ps = nullptr;
+	int worst = 0;
+	for (uint32_t x = 0; x < kRt; ++x) worst = (std::max)(worst, abs(ffpRow[x] - psRow[x]));
+	printf("line between pixels keeps %.2f of its light, %.2f with a pixel shader; paths differ by %d\n", keepFfp, keepPs, worst);
+	check(keepFfp > 0.9 && keepPs > 0.9, "thin line loses light between pixels");
+	check(worst <= 1, "fixed function and pixel shader differ");
 	s.tex->BumpContentRev();
 	s.Draw(0.0f, true, false);
 	check(!s.tex->m_worldMips.srv, "stale copy kept after new content");

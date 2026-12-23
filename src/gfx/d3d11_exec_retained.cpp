@@ -817,7 +817,7 @@ void D3D11Executor::AdvanceSmallOffRemap(uint32_t cmdOff, uint32_t &evCur, Small
 		if (!found && mapCnt < 8u) map[mapCnt++] = { ev.origRes, ev.snapSrv };
 		for (int s = 0; s < kSamplerCount; ++s) {
 			if (m_texRes[s] == ev.origRes && m_tex[s] != ev.snapSrv) {
-				m_tex[s] = ev.snapSrv;
+				m_tex[s] = ev.snapSrv; if (s == 0) m_tex0Bare = ev.snapSrv;
 				m_dirtyFlags |= 0x0100u;
 			}
 		}

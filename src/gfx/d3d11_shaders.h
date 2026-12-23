@@ -36,6 +36,8 @@ struct FfpShaders {
 	ID3D11PixelShader   *psBlit          = nullptr;
 	ID3D11PixelShader   *psBlitOpaque    = nullptr;
 	ID3D11PixelShader   *psBlitGamma     = nullptr;
+	ID3D11PixelShader   *psResolveMsaa   = nullptr;
+	ID3D11PixelShader   *psMsaaEdges     = nullptr;
 	ID3D11PixelShader   *psSolid         = nullptr;
 	ID3D11PixelShader   *psHudComp       = nullptr;
 	std::vector<uint8_t> vs3dDxbc;

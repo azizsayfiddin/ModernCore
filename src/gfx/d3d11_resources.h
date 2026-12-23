@@ -9,6 +9,8 @@
 #include <string.h>
 #include <vector>
 
+#include "tex_array_pool.h"
+
 namespace mc::gfx {
 
 // Thread-safe size-matched pool for >=64KB staging buffers (zero-copy dynamic tex uploads, zero page-fault churn).
@@ -559,9 +561,7 @@ public:
 	}
 	bool     WantsWorldMips() const
 	{
-		return m_levels == 1u && m_usage == 0u && !m_isDepth && !m_noArrayPool && IsColorWorldMipFormat(m_fmt) &&
-		       m_w >= 32u && m_h >= 32u && m_w <= 512u && m_h <= 512u &&
-		       (m_w & (m_w - 1u)) == 0u && (m_h & (m_h - 1u)) == 0u;
+		return m_levels == 1u && m_usage == 0u && !m_isDepth && !m_noArrayPool && IsColorWorldMipFormat(m_fmt) && IsMipGenSize(m_w, m_h);
 	}
 	uint8_t  MipFlags() const // CmdSetTexture::kFullMips | kAlphaTexels
 	{

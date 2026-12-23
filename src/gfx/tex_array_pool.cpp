@@ -281,12 +281,15 @@ ID3D11ShaderResourceView *TexArrayPool::BuildMippedCopy(ID3D11ShaderResourceView
 {
 	if (!m_dev || !m_ctx || m_compact || !srcSrv || !m_mipVs || !m_mipPs || !m_mipSmp || !m_mipBs || !m_mipDs || !m_mipRs)
 		return nullptr;
-	const CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_B8G8R8A8_UNORM, w, h, 1u, 0u, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+	// The sRGB view makes the hardware average light, both between levels and between texels. Averaged gamma codes make
+	// a thin bright line lose about half its light whenever it falls between two pixels. The shader encodes the result back.
+	const CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_B8G8R8A8_TYPELESS, w, h, 1u, 0u, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
 	                               D3D11_USAGE_DEFAULT, 0u, 1u, 0u, D3D11_RESOURCE_MISC_GENERATE_MIPS);
 	ID3D11Texture2D *tex = nullptr; ID3D11RenderTargetView *rtv = nullptr; ID3D11ShaderResourceView *srv = nullptr;
 	if (SUCCEEDED(m_dev->CreateTexture2D(&td, nullptr, &tex)) && tex) {
-		const CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, td.Format, 0u);
-		if (SUCCEEDED(m_dev->CreateRenderTargetView(tex, &rd, &rtv)) && rtv && SUCCEEDED(m_dev->CreateShaderResourceView(tex, nullptr, &srv)) && srv)
+		const CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2D, DXGI_FORMAT_B8G8R8A8_UNORM, 0u);
+		const CD3D11_SHADER_RESOURCE_VIEW_DESC vd(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+		if (SUCCEEDED(m_dev->CreateRenderTargetView(tex, &rd, &rtv)) && rtv && SUCCEEDED(m_dev->CreateShaderResourceView(tex, &vd, &srv)) && srv)
 			RenderMipChain(srcSrv, rtv, srv, w, h, []() {});
 	}
 	if (rtv) rtv->Release();
@@ -435,9 +438,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 
 	// Promote un-mipped 3D world textures (e.g. custom Evolve/server TXDs exported with levels=1)
 	// into full-mip BGRA8 buckets via 1-time GPU GenerateMips to eliminate corrugated ceiling moire & distant sparkle.
-	const bool isPow2 = ((td.Width & (td.Width - 1u)) == 0u) && ((td.Height & (td.Height - 1u)) == 0u);
-	const bool wantMipGen = (!m_compact && m_mipVs && m_mipPs && useMips == 1u && isPow2 &&
-	                         td.Width >= 32u && td.Height >= 32u && td.Width <= 512u && td.Height <= 512u);
+	const bool wantMipGen = !m_compact && m_mipVs && m_mipPs && useMips == 1u && IsMipGenSize(td.Width, td.Height);
 	uint16_t bucketMips = useMips;
 	DXGI_FORMAT bucketFmt = td.Format;
 	if (wantMipGen) {

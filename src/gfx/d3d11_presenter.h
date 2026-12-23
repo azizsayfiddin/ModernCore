@@ -224,6 +224,7 @@ private:
 	std::atomic<bool>        m_trimReadback{false}; // [Atomic: SimThread->RenderThread]
 	ID3D11Texture2D        *m_msaaResolveTex      = nullptr;
 	ID3D11ShaderResourceView *m_msaaResolveSrv    = nullptr;
+	ID3D11RenderTargetView *m_msaaResolveRtv      = nullptr;
 	UINT                    m_msaaResolveW        = 0;
 	UINT                    m_msaaResolveH        = 0;
 	void            ArmNoTearWindow() { m_noTearFrames.store(static_cast<int>(SwapBufferCount()) + 1, std::memory_order_release); }

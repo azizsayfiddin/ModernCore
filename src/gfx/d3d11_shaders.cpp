@@ -375,6 +375,14 @@ SamplerState g_smp1 : register(s1);
 SamplerState g_smp2 : register(s2);
 SamplerState g_smp3 : register(s3);
 
+cbuffer PsTexLightCB : register(b4) { float4 psTexLight; }; // x: t0 is an sRGB copy, filtered by light
+float4 Tex0(float2 uv)
+{
+	float4 t = g_tex0.Sample(g_smp0, uv);
+	if (psTexLight.x > 0.5f) t.rgb = t.rgb <= 0.0031308f ? t.rgb * 12.92f : 1.055f * pow(abs(t.rgb), 1.0f / 2.4f) - 0.055f;
+	return t;
+}
+
 float4 UnpackD3dColor(uint c)
 {
 	return float4((c >> 16u) & 255u, (c >> 8u) & 255u, c & 255u, (c >> 24u) & 255u) * (1.0f / 255.0f);
@@ -508,7 +516,7 @@ float4 PsFfp(VsToPs inp) : SV_TARGET
 		uint pMode = (psFlags.z >> (s * 4u)) & 0xFu;
 		float4 tex = float4(1, 1, 1, 1);
 		if (hasTex) {
-			if (s == 0u)      tex = g_tex0.Sample(g_smp0, ApplyProjUv(inp.tex0, pMode));
+			if (s == 0u)      tex = Tex0(ApplyProjUv(inp.tex0, pMode));
 			else if (s == 1u) tex = g_tex1.Sample(g_smp1, ApplyProjUv(inp.tex1, pMode));
 			else if (s == 2u) tex = g_tex2.Sample(g_smp2, ApplyProjUv(inp.tex2, pMode));
 			else              tex = g_tex3.Sample(g_smp3, ApplyProjUv(inp.tex3, pMode));
@@ -572,7 +580,7 @@ float4 PsFfp(VsToPs inp) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpTexModNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (psFlags.x & (1u << 5u))
@@ -584,7 +592,7 @@ float4 PsFfpTexModNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpTexModAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (!PassFfpAlphaTest(cur.a)) discard;
@@ -608,7 +616,7 @@ float4 PsFfpATMsaa(VsToPs inp, uint sid : SV_SampleIndex) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpTexOnlyNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy);
+	float4 cur = Tex0(inp.tex0.xy);
 	if (psFlags.x & (1u << 6u))
 		cur.rgb = saturate(cur.rgb + saturate(inp.col1).rgb);
 	if (psFlags.x & (1u << 5u))
@@ -657,7 +665,7 @@ float4 PsFfpTfacNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpTfacTexAlphaAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = float4(psTexFactor.rgb, g_tex0.Sample(g_smp0, inp.tex0.xy).a * psTexFactor.a);
+	float4 cur = float4(psTexFactor.rgb, Tex0(inp.tex0.xy).a * psTexFactor.a);
 	if ((psFlags.x & 1u) && !PassFfpAlphaTest(cur.a)) discard;
 	if (psFlags.x & (1u << 5u))
 		cur.rgb = lerp(psFogColor.rgb, cur.rgb, EvalFfpFog(inp));
@@ -670,7 +678,7 @@ float4 PsFfpTfacTexAlphaAT(VsToPs inp) : SV_TARGET
 float4 PsFfpConstTexAlpha(VsToPs inp) : SV_TARGET
 {
 	float4 d = saturate(inp.col0), st = UnpackD3dColor(stageConst[0]);
-	float4 cur = float4(st.rgb * d.rgb, g_tex0.Sample(g_smp0, inp.tex0.xy).a * d.a);
+	float4 cur = float4(st.rgb * d.rgb, Tex0(inp.tex0.xy).a * d.a);
 	if (psFlags.x & (1u << 5u))
 		cur.rgb = lerp(psFogColor.rgb, cur.rgb, EvalFfpFog(inp));
 	cur.rgb = saturate(cur.rgb) * psCfMul.rgb;
@@ -681,7 +689,7 @@ float4 PsFfpConstTexAlpha(VsToPs inp) : SV_TARGET
 [earlydepthstencil]
 float4 PsFfpCarEnvNoAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	float3 env = g_tex1.Sample(g_smp1, inp.tex1.xy).rgb;
 	cur.rgb = saturate(cur.rgb + env * psTexFactor.rgb);
 	if (psFlags.x & (1u << 6u))
@@ -695,7 +703,7 @@ float4 PsFfpCarEnvNoAT(VsToPs inp) : SV_TARGET
 
 float4 PsFfpCarEnvAT(VsToPs inp) : SV_TARGET
 {
-	float4 cur = g_tex0.Sample(g_smp0, inp.tex0.xy) * saturate(inp.col0);
+	float4 cur = Tex0(inp.tex0.xy) * saturate(inp.col0);
 	float3 env = g_tex1.Sample(g_smp1, inp.tex1.xy).rgb;
 	cur.rgb = saturate(cur.rgb + env * psTexFactor.rgb);
 	if (psFlags.x & (1u << 6u))
@@ -855,6 +863,58 @@ bool CompileHlsl(const char *src, size_t len, const char *entry, const char *pro
 	                              D3DCOMPILE_OPTIMIZATION_LEVEL3, true);
 }
 
+static constexpr char kResolveMsaaHlsl[] = R"(
+Texture2DMS<float4> g_texMs : register(t0);
+Texture2D<float4> g_means : register(t0);
+
+// A fixed-function resolve averages gamma-encoded colour. A bright line between two pixel rows then loses about half of
+// its light, so distant rails and window sills flicker while the camera moves. Two cheap passes keep it steady.
+// First pass: the mean of every pixel, by squared values (gamma 2.0, close to sRGB). A line much thinner than a pixel is
+// hit by one sample or none, so where little of the pixel is bright the mean of gamma codes is used instead: averaging
+// light would make those hits flash. The second target gets the same colour and marks pixels with an edge in alpha.
+void PsMsaaEdges(float4 pos : SV_POSITION, out float4 colour : SV_TARGET0, out float4 mean : SV_TARGET1)
+{
+	uint w, h, count;
+	g_texMs.GetDimensions(w, h, count);
+	const float4 first = g_texMs.Load(int2(pos.xy), 0);
+	float4 code = first;
+	float3 light = first.rgb * first.rgb, lo = first.rgb, hi = first.rgb;
+	bool edge = false;
+	[loop] for (uint i = 1u; i < count; ++i) {
+		const float4 s = g_texMs.Load(int2(pos.xy), i);
+		edge = edge || any(s != first);
+		code += s;
+		light += s.rgb * s.rgb;
+		lo = min(lo, s.rgb);
+		hi = max(hi, s.rgb);
+	}
+	colour = first; // exact where nothing has to be averaged
+	if (edge) {
+		code /= count;
+		const float3 luma = float3(0.299, 0.587, 0.114);
+		const float lit = dot(code.rgb - lo, luma) / max(dot(hi - lo, luma), 1.0 / 255.0);
+		colour = float4(lerp(code.rgb, sqrt(light / count), saturate(2.0 * lit)), code.a);
+	}
+	mean = float4(colour.rgb, edge ? 1.0 : 0.0);
+}
+
+// Second pass, only next to edges and colour only: a small blur over the neighbour means, again by squared values,
+// so a line keeps its brightness between rows. It reads nine texels at any sample count.
+float4 Mean(int2 p, int2 last) { const float4 m = g_means.Load(int3(clamp(p, 0, last), 0)); return float4(m.rgb * m.rgb, m.a); }
+float4 PsResolveMsaa(float4 pos : SV_POSITION) : SV_TARGET
+{
+	uint w, h;
+	g_means.GetDimensions(w, h);
+	const int2 p = int2(pos.xy), last = int2(w, h) - 1;
+	const float4 own = Mean(p, last);
+	const float4 sides = Mean(p + int2(-1, 0), last) + Mean(p + int2(1, 0), last) + Mean(p + int2(0, -1), last) + Mean(p + int2(0, 1), last);
+	[branch] if (own.a + sides.a == 0.0) discard;
+	const float4 corners = Mean(p - 1, last) + Mean(p + 1, last) + Mean(p + int2(1, -1), last) + Mean(p + int2(-1, 1), last);
+	const float a = 0.15, b = 1.0 - 2.0 * a;
+	return float4(sqrt(own.rgb * (b * b) + sides.rgb * (a * b) + corners.rgb * (a * a)), 1);
+}
+)";
+
 bool FfpShaders::Init(ID3D11Device *dev)
 {
 	if (!dev) return false;
@@ -862,7 +922,7 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	const size_t psLen = sizeof(kFfpPsHlsl) - 1;
 	std::vector<uint8_t> psDxbc, psAtMsaaBc, psTexModNoAtBc, psTexModAtBc, psTexModAtMsaaBc, psTexOnlyNoAtBc, psColorNoAtBc;
 	std::vector<uint8_t> psColorAtBc, psTfacNoAtBc, psTfacTexAlphaAtBc, psConstTexAlphaBc, psCarEnvNoAtBc, psCarEnvAtBc;
-	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitOpaquePsDxbc, blitGammaPsDxbc, solidPsDxbc, hudCompPsDxbc;
+	std::vector<uint8_t> blitVsDxbc, blitRectVsDxbc, hudTileVsDxbc, blitPsDxbc, blitOpaquePsDxbc, blitGammaPsDxbc, resolveMsaaPsDxbc, msaaEdgesPsDxbc, solidPsDxbc, hudCompPsDxbc;
 
 	if (!CompileHlsl(kFfpVsHlsl, vsLen, "VsFfp3D",             "vs_5_0", vs3dDxbc)           ||
 	    !CompileHlsl(kFfpVsHlsl, vsLen, "VsFfpRHW",            "vs_5_0", vsRhwDxbc)          ||
@@ -885,6 +945,8 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlit",              "ps_5_0", blitPsDxbc)         ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitOpaque",        "ps_5_0", blitOpaquePsDxbc)   ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsBlitGamma",         "ps_5_0", blitGammaPsDxbc)    ||
+	    !CompileHlsl(kResolveMsaaHlsl, sizeof(kResolveMsaaHlsl) - 1, "PsResolveMsaa", "ps_5_0", resolveMsaaPsDxbc)  ||
+	    !CompileHlsl(kResolveMsaaHlsl, sizeof(kResolveMsaaHlsl) - 1, "PsMsaaEdges",   "ps_5_0", msaaEdgesPsDxbc)    ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsSolid",             "ps_5_0", solidPsDxbc)        ||
 	    !CompileHlsl(kFfpPsHlsl, psLen, "PsHudComp",           "ps_5_0", hudCompPsDxbc)) {
 		return false;
@@ -916,6 +978,8 @@ bool FfpShaders::Init(ID3D11Device *dev)
 	    FAILED(dev->CreatePixelShader(blitPsDxbc.data(),          blitPsDxbc.size(),         nullptr, &psBlit))              ||
 	    FAILED(dev->CreatePixelShader(blitOpaquePsDxbc.data(),    blitOpaquePsDxbc.size(),   nullptr, &psBlitOpaque))        ||
 	    FAILED(dev->CreatePixelShader(blitGammaPsDxbc.data(),     blitGammaPsDxbc.size(),    nullptr, &psBlitGamma))         ||
+	    FAILED(dev->CreatePixelShader(resolveMsaaPsDxbc.data(),   resolveMsaaPsDxbc.size(),  nullptr, &psResolveMsaa))       ||
+	    FAILED(dev->CreatePixelShader(msaaEdgesPsDxbc.data(),     msaaEdgesPsDxbc.size(),    nullptr, &psMsaaEdges))         ||
 	    FAILED(dev->CreatePixelShader(solidPsDxbc.data(),         solidPsDxbc.size(),        nullptr, &psSolid))             ||
 	    FAILED(dev->CreatePixelShader(hudCompPsDxbc.data(),       hudCompPsDxbc.size(),      nullptr, &psHudComp))) {
 		Shutdown();
@@ -950,6 +1014,8 @@ void FfpShaders::Shutdown()
 	if (psBlit)             { psBlit->Release();             psBlit              = nullptr; }
 	if (psBlitOpaque)       { psBlitOpaque->Release();       psBlitOpaque        = nullptr; }
 	if (psBlitGamma)        { psBlitGamma->Release();        psBlitGamma         = nullptr; }
+	if (psResolveMsaa)      { psResolveMsaa->Release();      psResolveMsaa       = nullptr; }
+	if (psMsaaEdges)        { psMsaaEdges->Release();        psMsaaEdges         = nullptr; }
 	if (psSolid)            { psSolid->Release();            psSolid             = nullptr; }
 	if (psHudComp)          { psHudComp->Release();          psHudComp           = nullptr; }
 }

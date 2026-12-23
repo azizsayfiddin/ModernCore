@@ -10,6 +10,12 @@ namespace mc::gfx {
 // Bucketing policy, namespace-scope so it can be tested without a device (tests/tex_array_pool_policy.cpp).
 // Render targets, dynamic textures, arrays/MSAA, sizes outside 4..1024 and formats that cannot be
 // copied into a shared array stay on the direct-SRV fallback.
+// Sizes of single-level world textures that get their own mips. The game builds every line of a road sign as 128x16.
+inline bool IsMipGenSize(uint32_t w, uint32_t h)
+{
+	return w >= 16u && h >= 16u && w <= 512u && h <= 512u && (w & (w - 1u)) == 0u && (h & (h - 1u)) == 0u;
+}
+
 inline bool IsBucketableDesc(const D3D11_TEXTURE2D_DESC &d)
 {
 	if (d.ArraySize != 1u || d.SampleDesc.Count != 1u)

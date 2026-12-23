@@ -105,6 +105,11 @@ void D3D11Executor::InitReplayCl()
 	cfid.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	D3D11_SUBRESOURCE_DATA cfisd{ kCfIdent, 0, 0 };
 	m_dev->CreateBuffer(&cfid, &cfisd, &m_cbCfMulIdent);
+	for (uint32_t i = 0u; i < 2u; ++i) {
+		const float v[4] = { static_cast<float>(i), 0.0f, 0.0f, 0.0f };
+		cfisd.pSysMem = v;
+		m_dev->CreateBuffer(&cfid, &cfisd, &m_cbTexLight[i]);
+	}
 
 	D3DMATRIX idTex[4]{};
 	for (uint32_t i = 0; i < 4u; ++i)
@@ -158,7 +163,7 @@ void D3D11Executor::ShutdownReplayCl()
 	for (uint32_t i = 0; i < kMaxClReprojCams; ++i) rel(m_cbVsReprojClSlots[i]);
 	rel(m_cbVsTexIdent); rel(m_cbVsReprojLive); rel(m_cbVsReprojIdent);
 	m_boundVsReprojCb = nullptr; m_vsReprojUploadedGen = 0u; m_vsReprojMotionId = 0u; m_clReprojCamCount = 0u;
-	rel(m_cbCfFold); rel(m_cbCfMulIdent); rel(m_cbCfMulActive);
+	rel(m_cbCfFold); rel(m_cbCfMulIdent); rel(m_cbCfMulActive); rel(m_cbTexLight[0]); rel(m_cbTexLight[1]);
 	m_driverCmdLists = false; m_cfFoldCbSeq = 0u; m_cfMulCbSeq = 0u; m_uploadedTexMatValid = false;
 }
 

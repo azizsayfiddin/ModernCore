@@ -274,7 +274,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 		if (wantMsaa2d && !msaa2dActive && cmdOff == mtInfo.msaa2dStartOff &&
 		    EnsureMsaa2dTarget(mainColorRes) && m_msaa2dTex && m_msaa2dRtv && m_msaa2dSrv) {
 			flushSimDynPrimBatch(); m_canCoalesceDynPrim = false;
-			m_ctx->ResolveSubresource(m_msaa2dTex, 0u, mainColorRes, 0u, DXGI_FORMAT_B8G8R8A8_UNORM);
+			ResolveColour(mainColorRes, 0u, m_msaa2dTex, 0u, m_msaa2dRtv);
 			msaa2dActive = true; activeMainRtv = m_msaa2dRtv; m_execMainRtv = m_msaa2dRtv;
 			m_curRtIsMsaa = false; if (m_retainedReady) m_retained.SetRtIsMsaa(false);
 			if (m_curRtv == effectiveMainRtv) {
@@ -533,7 +533,11 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				sw, sh, dw, dh, c.hasSrcRect != 0u, c.hasDstRect != 0u,
 				sd.Format == dd.Format, c.forceBlit != 0u, c.dstRtv != nullptr);
 			if (mode == StretchTransferMode::kResolveDirect) {
-				m_ctx->ResolveSubresource(c.dstTex, c.dstSubres, srcTex, srcSubres, dd.Format);
+				// A copy target often has no view yet. SkyGFX draws this copy back over the scene, so it needs the same resolve.
+				if (!c.dstRtv && sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM && ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height))
+					m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, 0, 0, 0, m_msaaStretchTex, 0u, nullptr);
+				else
+					ResolveColour(srcTex, srcSubres, c.dstTex, c.dstSubres, c.dstRtv);
 			} else if (mode == StretchTransferMode::kResolveThenBlit || mode == StretchTransferMode::kResolveThenCopy) {
 				if (ID3D11ShaderResourceView *rSrv = ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height)) {
 					if (mode == StretchTransferMode::kResolveThenBlit && c.dstRtv) {
@@ -612,7 +616,7 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 			}
 			ID3D11ShaderResourceView *effSrv = (isReplay && mtInfo.smallOffReuseOk && c.res) ? LookupSmallOffSrv(c.res, c.srv, smallOffMap, smallOffMapCnt) : c.srv;
 			if (c.stage == 0u) {
-				m_mipOwner = c.mipOwner; m_mipRev = c.mipRev; m_mipFlags = c.mipFlags;
+				m_mipOwner = c.mipOwner; m_mipRev = c.mipRev; m_mipFlags = c.mipFlags; m_tex0Bare = effSrv;
 				if (c.mipOwner && c.mipOwner->m_worldMips.srv && c.mipOwner->m_worldMips.rev == c.mipRev && g_cfg.worldMips) {
 					effSrv = c.mipOwner->m_worldMips.srv; m_mipFlags |= CmdSetTexture::kFullMips;
 				}

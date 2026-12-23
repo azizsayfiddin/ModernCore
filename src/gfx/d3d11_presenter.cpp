@@ -348,6 +348,7 @@ void D3D11Presenter::ReleaseBackbuffer()
 	m_exec.ClearBoundTargets();
 	if (m_msaaResolveSrv) { m_msaaResolveSrv->Release(); m_msaaResolveSrv = nullptr; }
 	if (m_msaaResolveTex) { m_msaaResolveTex->Release(); m_msaaResolveTex = nullptr; }
+	if (m_msaaResolveRtv) { m_msaaResolveRtv->Release(); m_msaaResolveRtv = nullptr; }
 	m_msaaResolveW = m_msaaResolveH = 0;
 	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire)) ovFn(m_dev, m_ctx, nullptr, 0u, 0u);
 	if (m_ctx) m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
@@ -912,21 +913,23 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 					srcTex->GetDesc(&td);
 					const bool exact1to1 = (td.Width == m_swapW && td.Height == m_swapH && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM && td.MipLevels == 1u && td.ArraySize == 1u);
 					if (!gammaActive && exact1to1) {
-						if (td.SampleDesc.Count > 1u) m_ctx->ResolveSubresource(m_bbTex, 0, srcTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+						if (td.SampleDesc.Count > 1u) m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, false, true, true);
 						else                          m_ctx->CopyResource(m_bbTex, srcTex);
 						copied = true;
 					} else if (td.SampleDesc.Count > 1u && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
 						if (!m_msaaResolveTex || m_msaaResolveW != td.Width || m_msaaResolveH != td.Height) {
 							if (m_msaaResolveSrv) { m_msaaResolveSrv->Release(); m_msaaResolveSrv = nullptr; }
 							if (m_msaaResolveTex) { m_msaaResolveTex->Release(); m_msaaResolveTex = nullptr; }
-							D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+							D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0 };
+							if (m_msaaResolveRtv) { m_msaaResolveRtv->Release(); m_msaaResolveRtv = nullptr; }
 							if (SUCCEEDED(m_dev->CreateTexture2D(&rtd, nullptr, &m_msaaResolveTex)) && m_msaaResolveTex) {
+								m_dev->CreateRenderTargetView(m_msaaResolveTex, nullptr, &m_msaaResolveRtv);
 								m_dev->CreateShaderResourceView(m_msaaResolveTex, nullptr, &m_msaaResolveSrv);
 								m_msaaResolveW = td.Width; m_msaaResolveH = td.Height;
 							}
 						}
-						if (m_msaaResolveTex && m_msaaResolveSrv) {
-							m_ctx->ResolveSubresource(m_msaaResolveTex, 0, srcTex, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+						if (m_msaaResolveRtv && m_msaaResolveSrv) {
+							m_exec.BlitToBackbuffer(m_msaaResolveRtv, td.Width, td.Height, colorSrv, false, true, true);
 							m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, m_msaaResolveSrv, gammaActive, td.Width == m_swapW && td.Height == m_swapH);
 							copied = true;
 						}
