@@ -1161,6 +1161,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 void D3D11Executor::ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres,
                                   ID3D11RenderTargetView *dstRtv)
 {
+	if (!src || !dst || !m_ctx) return;
 	D3D11_TEXTURE2D_DESC sd{}, dd{};
 	static_cast<ID3D11Texture2D *>(src)->GetDesc(&sd); dst->GetDesc(&dd);
 	const bool colour8 = sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || sd.Format == DXGI_FORMAT_B8G8R8X8_UNORM ||

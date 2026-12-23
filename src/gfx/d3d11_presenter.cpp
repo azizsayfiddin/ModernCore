@@ -457,10 +457,12 @@ FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
 			}
 		}
 	}
-	m_nextSlot = (slot + 1) % kNumSlots;
-	m_cmdBufs[slot].Reset(++m_seq);
-	outSlot = slot;
-	return m_cmdBufs[slot];
+	const auto index = static_cast<unsigned>(slot) % kNumSlots;
+	m_nextSlot = (index + 1u) % kNumSlots;
+	FrameCmdBuffer &buf = m_cmdBufs[index];
+	buf.Reset(++m_seq);
+	outSlot = static_cast<int>(index);
+	return buf;
 }
 
 size_t D3D11Presenter::TrimIdleArenaMemory(int activeWriteSlot)
