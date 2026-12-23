@@ -666,7 +666,7 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 
 	for (auto *s : shadowSurfs) if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	for (auto *t : texs)        if (t) t->RebuildForNewDevice(nullptr, nullptr);
-	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr);
+	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr, nullptr);
 	for (auto *b : vbs)         if (b) b->RebuildForNewDevice(nullptr);
 	for (auto *b : ibs)         if (b) b->RebuildForNewDevice(nullptr);
 	for (auto *s : vss)         if (s) s->RebuildForNewDevice(nullptr);
@@ -723,22 +723,26 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	// Execute ID3D11DeviceContext texture uploads/GenerateMips on RenderThread to avoid cross-thread context race.
 	struct TexRebuildCtx {
 		std::vector<D11Texture9 *> *texs;
+		std::vector<D11CubeTexture9 *> *cubes;
 		uint32_t ok;
-	} texCtx{ &texs, 0u };
-	if (!texs.empty()) {
+	} texCtx{ &texs, &cubes, 0u };
+	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
 				for (auto *t : *tc->texs)
 					if (t && t->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+				for (auto *c : *tc->cubes)
+					if (c && c->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			for (auto *t : texs)
 				if (t && t->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+			for (auto *c : cubes)
+				if (c && c->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
 		}
 	}
 	okTex += texCtx.ok;
-	for (auto *c : cubes) if (c && c->RebuildForNewDevice(dev)) ++okTex;
 	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
 	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
 

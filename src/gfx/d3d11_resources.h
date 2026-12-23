@@ -653,7 +653,7 @@ public:
 		m_tex = newTex; m_srv = newSrv;
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
-	bool                      RebuildForNewDevice(ID3D11Device *dev);
+	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
 	uint32_t m_lastRetainFrame = 0;
 
 private:
