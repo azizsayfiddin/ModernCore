@@ -32,6 +32,31 @@ struct Access {
 };
 template struct Access<&Device::m_curCmd>;
 
+struct BufferFixture {
+	friend ID3D11Buffer *&VertexInts(BufferFixture, D3D11Executor *);
+};
+template<auto Ints>
+struct BufferAccess {
+	friend ID3D11Buffer *&VertexInts(BufferFixture, D3D11Executor *exec) { return (exec->*Ints).cb; }
+};
+template struct BufferAccess<&D3D11Executor::m_vsIntCb>;
+
+// Refuses to map one buffer a given number of times.
+using MapFn = HRESULT(STDMETHODCALLTYPE *)(ID3D11DeviceContext *, ID3D11Resource *, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE *);
+MapFn         g_map;
+ID3D11Buffer *g_failBuffer;
+int           g_failMaps, g_failedMaps;
+HRESULT STDMETHODCALLTYPE FailingMap(ID3D11DeviceContext *ctx, ID3D11Resource *res, UINT sub, D3D11_MAP type, UINT flags,
+                                     D3D11_MAPPED_SUBRESOURCE *out)
+{
+	if (res == g_failBuffer && g_failMaps > 0) {
+		--g_failMaps;
+		++g_failedMaps;
+		return E_OUTOFMEMORY;
+	}
+	return g_map(ctx, res, sub, type, flags, out);
+}
+
 constexpr DWORD kDstR0 = 0x800F0000u, kR0 = 0x80E40000u, kC0 = 0xA0E40000u, kI0 = 0xF0E40000u, kAL = 0xF0E40800u;
 constexpr DWORD kRelative = 1u << 13;
 
@@ -110,6 +135,74 @@ void Expect(D3D11Executor *exec, ID3D11DeviceContext *ctx, FrameCmdBuffer *cmd, 
 		}
 		ctx->Unmap(t.readback, 0);
 	}
+}
+
+unsigned RedAt(ID3D11DeviceContext *ctx, const Target &t, UINT tile)
+{
+	ctx->CopyResource(t.readback, t.rt);
+	D3D11_MAPPED_SUBRESOURCE map{};
+	if (FAILED(ctx->Map(t.readback, 0, D3D11_MAP_READ, 0, &map))) return 999u;
+	const unsigned red = static_cast<const uint8_t *>(map.pData)[2 * map.RowPitch + (tile * 4 + 2) * 4];
+	ctx->Unmap(t.readback, 0);
+	return red;
+}
+
+// The buffer holds other counts from the frame before. The first draw cannot write it, the second one has the same counts.
+void CheckLostUpload(Device *dev, D3D11Executor *exec, ID3D11DeviceContext *ctx, FrameCmdBuffer *cmd, const Target &t)
+{
+	const int counts[8] = { 4, 2, 1, 0, 3, 0, 0, 0 };
+	cmd->ReleaseRetained();
+	cmd->Reset(2);
+	cmd->Emit(CmdOp::SetTargets, CmdSetTargets{ t.rtv, nullptr, nullptr, nullptr, 16, 4 });
+	const int before[8] = { 3, 0, 5, 0, 0, 0, 0, 0 };
+	dev->SetVertexShaderConstantI(0, before, 2);
+	DrawAt(dev, cmd, 8);
+	dev->SetVertexShaderConstantI(0, counts, 2);
+	DrawAt(dev, cmd, 0);
+	DrawAt(dev, cmd, 4);
+	const float clear[4]{};
+	exec->Execute(*cmd, false, nullptr, t.rtv); // Leaves the later counts in the buffer.
+	ctx->ClearRenderTargetView(t.rtv, clear);
+
+	void **slot = *reinterpret_cast<void ***>(ctx) + 14; // ID3D11DeviceContext::Map
+	DWORD protect = 0;
+	VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protect);
+	g_map = reinterpret_cast<MapFn>(*slot);
+	*slot = reinterpret_cast<void *>(&FailingMap);
+	g_failBuffer = VertexInts(BufferFixture{}, exec);
+	g_failMaps = 1;
+	exec->Execute(*cmd, false, nullptr, t.rtv);
+	*slot = reinterpret_cast<void *>(g_map);
+	VirtualProtect(slot, sizeof(*slot), protect, &protect);
+	Check(g_failedMaps == 1, "one write of the integers fails");
+	const unsigned lost = RedAt(ctx, t, 2), next = RedAt(ctx, t, 0), same = RedAt(ctx, t, 1);
+	printf("lost=%u next=%u same=%u\n", lost, next, same);
+	Check(lost == 0u, "the draw without its counts is skipped");
+	Check(next == 57u && same == 57u, "later draws write their counts again");
+
+	// The same counts on both sides of the failure.
+	cmd->ReleaseRetained();
+	cmd->Reset(3);
+	cmd->Emit(CmdOp::SetTargets, CmdSetTargets{ t.rtv, nullptr, nullptr, nullptr, 16, 4 });
+	dev->SetVertexShaderConstantI(0, before, 2);
+	DrawAt(dev, cmd, 0);
+	DrawAt(dev, cmd, 4);
+	ctx->ClearRenderTargetView(t.rtv, clear);
+	VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protect);
+	*slot = reinterpret_cast<void *>(&FailingMap);
+	g_failMaps = 1;
+	exec->Execute(*cmd, false, nullptr, t.rtv);
+	*slot = reinterpret_cast<void *>(g_map);
+	VirtualProtect(slot, sizeof(*slot), protect, &protect);
+	Check(RedAt(ctx, t, 0) == 0u && RedAt(ctx, t, 1) == 45u, "the same counts are written again after a failure");
+
+	ID3D11Buffer *const kept = std::exchange(VertexInts(BufferFixture{}, exec), nullptr);
+	ctx->ClearRenderTargetView(t.rtv, clear);
+	exec->Execute(*cmd, false, nullptr, t.rtv);
+	Check(RedAt(ctx, t, 0) == 0u && RedAt(ctx, t, 1) == 0u, "nothing is drawn without the buffer");
+	VertexInts(BufferFixture{}, exec) = kept;
+	exec->Execute(*cmd, false, nullptr, t.rtv);
+	Check(RedAt(ctx, t, 0) == 45u, "drawing resumes with it");
 }
 
 void CheckStateBlocks(Device *dev)
@@ -215,9 +308,10 @@ int main()
 	ctx->VSGetShader(&boundVs, nullptr, nullptr);
 	Check(boundVs == compiledVs, "new values keep the vertex shader compiled at creation");
 	if (boundVs) boundVs->Release();
+	CheckLostUpload(dev, exec, ctx, cmd, t);
 
 	cmd->ReleaseRetained();
-	cmd->Reset(2);
+	cmd->Reset(4);
 	cmd->Emit(CmdOp::SetTargets, CmdSetTargets{ t.rtv, nullptr, nullptr, nullptr, 16, 4 });
 	dev->SetPixelShader(ps);
 	for (int i = 0; i < 40; ++i) {

@@ -768,6 +768,7 @@ private:
 		bool          valid = false, bound = false;
 	};
 	IntConstCb                m_vsIntCb, m_psIntCb;
+	bool                      m_intConstsLost = false; // The current draw has no valid loop counts and is skipped.
 	bool                      BindIntConsts(IntConstCb &ic, const int32_t *values, bool isPs, bool isReplay);
 	ID3D11Buffer             *m_cbPsMeta = nullptr, *m_cbPsFog = nullptr, *m_cbPsFogOff = nullptr;
 	ID3D11Buffer             *m_cbRing         = nullptr; // 16 MB D3D11.1 dynamic CB ring for custom/FFP CBs (0-Map Replay!)
