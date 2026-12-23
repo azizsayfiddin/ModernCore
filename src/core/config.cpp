@@ -61,21 +61,6 @@ uint32_t DetectDefaultSimHz()
 	return 100u;
 }
 
-enum class IniWrite : uint8_t { Done, NotOpened, Incomplete };
-
-IniWrite WriteIniFile(const wchar_t *path, DWORD disposition, const char *text, DWORD size)
-{
-	HANDLE hf = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (hf == INVALID_HANDLE_VALUE)
-		return IniWrite::NotOpened;
-	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
-	DWORD bom = 0, body = 0;
-	const bool ok = WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &bom, nullptr) && bom == sizeof(kUtf8Bom) &&
-	                WriteFile(hf, text, size, &body, nullptr) && body == size;
-	CloseHandle(hf);
-	return ok ? IniWrite::Done : IniWrite::Incomplete;
-}
-
 void WriteIniUtf8(bool onlyIfMissing)
 {
 	wchar_t path[MAX_PATH]{};
@@ -389,18 +374,22 @@ void WriteIniUtf8(bool onlyIfMissing)
 	if (n <= 0)
 		return;
 
-	// A crash halfway through must leave the previous settings intact, so never truncate the live file first.
-	wchar_t tmp[MAX_PATH + 4]{};
-	_snwprintf_s(tmp, _countof(tmp), _TRUNCATE, L"%s.tmp", path);
-	const IniWrite staged = WriteIniFile(tmp, CREATE_ALWAYS, buf, static_cast<DWORD>(n));
-	if (staged == IniWrite::Done && MoveFileExW(tmp, path, onlyIfMissing ? 0u : MOVEFILE_REPLACE_EXISTING))
+	// Each writer owns its staging file so a failed replacement cannot touch the previous settings.
+	static std::atomic<uint32_t> s_saveId{0};
+	wchar_t tmp[MAX_PATH + 32]{};
+	_snwprintf_s(tmp, _countof(tmp), _TRUNCATE, L"%s.%08lX.%08X.tmp",
+	             path, GetCurrentProcessId(), s_saveId.fetch_add(1, std::memory_order_relaxed));
+	HANDLE hf = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE)
 		return;
-	if (staged != IniWrite::NotOpened)
+	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
+	const DWORD size = static_cast<DWORD>(n);
+	DWORD bom = 0, body = 0;
+	const bool written = WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &bom, nullptr) && bom == sizeof(kUtf8Bom) &&
+	                     WriteFile(hf, buf, size, &body, nullptr) && body == size;
+	CloseHandle(hf);
+	if (!written || !MoveFileExW(tmp, path, onlyIfMissing ? 0u : MOVEFILE_REPLACE_EXISTING))
 		DeleteFileW(tmp);
-	if (staged == IniWrite::Incomplete)
-		return;
-	// The folder may forbid new files, or an editor may hold the INI open. Writing in place still works there.
-	WriteIniFile(path, onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, buf, static_cast<DWORD>(n));
 }
 
 bool IniNeedsRewrite(bool wantEnglish)

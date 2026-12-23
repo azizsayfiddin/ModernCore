@@ -51,7 +51,7 @@ int main()
 	GetSystemDirectoryW(system, MAX_PATH);
 	const std::wstring dir = std::wstring(temp) + L"mc_ini_save_" + std::to_wstring(GetCurrentProcessId());
 	const std::wstring dll = dir + L"\\plugin.dll", ini = dir + L"\\ModernCore.ini";
-	const std::wstring old = dir + L"\\old.ini", tmp = ini + L".tmp";
+	const std::wstring old = dir + L"\\old.ini";
 	CreateDirectoryW(dir.c_str(), nullptr);
 	CopyFileW((std::wstring(system) + L"\\version.dll").c_str(), dll.c_str(), FALSE);
 	HMODULE mod = LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
@@ -67,16 +67,22 @@ int main()
 	Check(!before.empty() && Read(old) == before, "the previous INI is replaced, not truncated");
 
 	HANDLE editor = CreateFileW(ini.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-	Check(editor != INVALID_HANDLE_VALUE && Save(133, ini), "save while another program holds the INI open");
+	const auto beforeLockedSave = Read(ini);
+	Check(editor != INVALID_HANDLE_VALUE && !Save(133, ini) && Read(ini) == beforeLockedSave,
+	      "an editor denying replacement must not cause an in-place write");
 	if (editor != INVALID_HANDLE_VALUE) CloseHandle(editor);
+	Check(Save(133, ini), "save after the editor releases the file");
 
 	SetFileAttributesW(ini.c_str(), FILE_ATTRIBUTE_READONLY);
 	Check(!Save(144, ini) && Read(ini).find("\r\nMaxFps=133\r\n") != std::string::npos, "read-only INI stays as it was");
 	SetFileAttributesW(ini.c_str(), FILE_ATTRIBUTE_NORMAL);
-	Check(GetFileAttributesW(tmp.c_str()) == INVALID_FILE_ATTRIBUTES, "no temporary file left behind");
+	WIN32_FIND_DATAW found{};
+	HANDLE files = FindFirstFileW((ini + L"*.tmp").c_str(), &found);
+	Check(files == INVALID_HANDLE_VALUE, "no temporary file left behind");
+	if (files != INVALID_HANDLE_VALUE) FindClose(files);
 
 	FreeLibrary(mod);
-	for (const auto &f : { dll, ini, old, tmp }) DeleteFileW(f.c_str());
+	for (const auto &f : { dll, ini, old }) DeleteFileW(f.c_str());
 	RemoveDirectoryW(dir.c_str());
 	if (!failures) std::puts("PASS a failed save cannot wipe the INI");
 	return failures ? 1 : 0;
