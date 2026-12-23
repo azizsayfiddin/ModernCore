@@ -41,9 +41,9 @@ uint8_t Channel(UINT face, UINT level, UINT x, UINT y, UINT c, bool solid)
 	return static_cast<uint8_t>(20u + face * 30u + c * 7u + (solid ? 0u : level * 11u + x + y * 3u));
 }
 
-bool WriteFaces(IDirect3DCubeTexture9 *cube, UINT levels, UINT bpp, bool solid)
+bool WriteFaces(IDirect3DCubeTexture9 *cube, UINT levels, UINT bpp, bool solid, UINT firstFace)
 {
-	for (UINT face = 0; face < 6u; ++face)
+	for (UINT face = firstFace; face < 6u; ++face)
 		for (UINT lvl = 0; lvl < levels; ++lvl) {
 			D3DLOCKED_RECT lr{};
 			if (FAILED(cube->LockRect(static_cast<D3DCUBEMAP_FACES>(face), lvl, &lr, nullptr, 0)) || !lr.pBits) return false;
@@ -58,7 +58,7 @@ bool WriteFaces(IDirect3DCubeTexture9 *cube, UINT levels, UINT bpp, bool solid)
 	return true;
 }
 
-bool MatchesGpu(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, bool solid)
+bool MatchesGpu(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, bool solid, UINT firstFace)
 {
 	D3D11_TEXTURE2D_DESC td{};
 	tex->GetDesc(&td);
@@ -69,7 +69,7 @@ bool MatchesGpu(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *te
 	if (FAILED(dev->CreateTexture2D(&td, nullptr, &staging))) return false;
 	ctx->CopyResource(staging, tex);
 	bool same = true;
-	for (UINT sub = 0; same && sub < 6u * td.MipLevels; ++sub) {
+	for (UINT sub = firstFace * td.MipLevels; same && sub < 6u * td.MipLevels; ++sub) {
 		const UINT face = sub / td.MipLevels, lvl = sub % td.MipLevels;
 		D3D11_MAPPED_SUBRESOURCE map{};
 		if (FAILED(ctx->Map(staging, sub, D3D11_MAP_READ, 0u, &map))) { same = false; break; }
@@ -86,7 +86,7 @@ bool MatchesGpu(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *te
 }
 
 bool TestCube(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, D3DFORMAT fmt, UINT bpp, bool autoGen,
-              const char *name)
+              const char *name, UINT firstFace = 0u)
 {
 	IDirect3DCubeTexture9 *cube = nullptr;
 	const UINT levels = autoGen ? 1u : 2u;
@@ -95,12 +95,12 @@ bool TestCube(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, D3DFORM
 		std::printf("FAIL %s: create\n", name);
 		return false;
 	}
-	bool ok = WriteFaces(cube, levels, bpp, autoGen);
+	bool ok = WriteFaces(cube, levels, bpp, autoGen, firstFace);
 	auto *d11 = static_cast<D11CubeTexture9 *>(cube);
 	// Two losses in a row: the first recovery must leave the data for the next one.
 	for (int loss = 0; ok && loss < 2; ++loss) {
 		d11->RebuildForNewDevice(nullptr, nullptr);
-		ok = d11->RebuildForNewDevice(warp, ctx) && MatchesGpu(warp, ctx, d11->D3DTex(), autoGen);
+		ok = d11->RebuildForNewDevice(warp, ctx) && MatchesGpu(warp, ctx, d11->D3DTex(), autoGen, firstFace);
 	}
 	std::printf("%s %s keeps its faces after device loss\n", ok ? "PASS" : "FAIL", name);
 	cube->Release();
@@ -122,6 +122,8 @@ int main()
 	bool ok = TestCube(*dev, warp, ctx, D3DFMT_A8R8G8B8, 4u, false, "A8R8G8B8 cube");
 	ok &= TestCube(*dev, warp, ctx, D3DFMT_R8G8B8, 3u, false, "R8G8B8 cube");
 	ok &= TestCube(*dev, warp, ctx, D3DFMT_A8R8G8B8, 4u, true, "cube with generated mips");
+
+	ok &= TestCube(*dev, warp, ctx, D3DFMT_A8R8G8B8, 4u, true, "cube with unpopulated first face", 1u);
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);

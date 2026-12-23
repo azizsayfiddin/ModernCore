@@ -1346,9 +1346,14 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext
 	}
 	if (ctx) {
 		std::vector<uint8_t> convTmp;
-		for (UINT i = 0; i < m_surfs.size(); ++i)
-			if (m_surfs[i]) RestoreFromCpu(ctx, newTex, i, *m_surfs[i], fi, convTmp);
-		if (m_autoGenMips && td.MipLevels > 1u && !m_surfs.empty() && m_surfs[0] && !m_surfs[0]->CpuBuf().empty())
+		bool restoredBaseLevel = false;
+		for (UINT i = 0; i < m_surfs.size(); ++i) {
+			auto *surface = m_surfs[i];
+			if (!surface || surface->CpuBuf().empty()) continue;
+			RestoreFromCpu(ctx, newTex, i, *surface, fi, convTmp);
+			restoredBaseLevel |= i % td.MipLevels == 0u;
+		}
+		if (m_autoGenMips && td.MipLevels > 1u && restoredBaseLevel)
 			ctx->GenerateMips(newSrv);
 	}
 	for (UINT i = 0; i < m_surfs.size(); ++i) {
