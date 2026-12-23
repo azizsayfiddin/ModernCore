@@ -87,6 +87,12 @@ inline bool IsSubTickInterpActive()
 	return (cap == 0u || cap > g_cfg.simHz);
 }
 
+// Camera hooks serve both features, so turning raw input off must not drop them for camera interpolation.
+inline bool WantsCameraHooks(const Config &cfg)
+{
+	return cfg.cameraInterp || cfg.rawInput1000Hz;
+}
+
 // Resolves Sim-to-Render pacing:
 // - cfgSimHz == 0: 1:1 True FPS (uncapped if capFps == 0, or exact 1:1 lock-step at capFps).
 // - cfgSimHz > 0: Sim always runs at user's exact cfgSimHz (e.g. /mc tick 500 + /mc fps 100 -> 500 Hz Sim / 100 FPS Render via QPC Present pacing).
