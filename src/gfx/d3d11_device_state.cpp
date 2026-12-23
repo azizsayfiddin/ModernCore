@@ -180,7 +180,9 @@ void ProxyD3D11Device9::InitDefaultState()
 	m_rs[D3DRS_COLORWRITEENABLE3]        = 0xFu;
 	m_rs[D3DRS_POINTSIZE]                = FloatBits(1.0f);
 	m_rs[D3DRS_POINTSIZE_MIN]            = FloatBits(1.0f);
-	m_rs[D3DRS_POINTSIZE_MAX]            = FloatBits(64.0f);
+	D3DCAPS9 caps{};
+	GetDeviceCaps(&caps);
+	m_rs[D3DRS_POINTSIZE_MAX]            = FloatBits(caps.MaxPointSize);
 	m_rs[D3DRS_POINTSCALE_A]             = FloatBits(1.0f);
 	m_rs[D3DRS_POSITIONDEGREE]           = D3DDEGREE_CUBIC;
 	m_rs[D3DRS_NORMALDEGREE]             = D3DDEGREE_LINEAR;
