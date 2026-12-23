@@ -37,25 +37,31 @@ uint32_t DetectDefaultSimHz()
 	return 100u;
 }
 
+enum class IniWrite : uint8_t { Done, NotOpened, Incomplete };
+
+IniWrite WriteIniFile(const wchar_t *path, DWORD disposition, const char *text, DWORD size)
+{
+	HANDLE hf = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE)
+		return IniWrite::NotOpened;
+	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
+	DWORD bom = 0, body = 0;
+	const bool ok = WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &bom, nullptr) && bom == sizeof(kUtf8Bom) &&
+	                WriteFile(hf, text, size, &body, nullptr) && body == size;
+	CloseHandle(hf);
+	return ok ? IniWrite::Done : IniWrite::Incomplete;
+}
+
 void WriteIniUtf8(bool onlyIfMissing)
 {
-	const bool useW = (g_iniPathW[0] != L'\0');
-	if (!useW && g_iniPath[0] == '\0')
+	wchar_t path[MAX_PATH]{};
+	if (g_iniPathW[0] != L'\0')
+		wcscpy_s(path, g_iniPathW);
+	else if (g_iniPath[0] == '\0' || !MultiByteToWideChar(CP_ACP, 0, g_iniPath, -1, path, MAX_PATH))
 		return;
-	if (onlyIfMissing) {
-		const DWORD attr = useW ? GetFileAttributesW(g_iniPathW) : GetFileAttributesA(g_iniPath);
-		if (attr != INVALID_FILE_ATTRIBUTES)
-			return;
-	}
-	HANDLE hf = useW
-		? CreateFileW(g_iniPathW, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		              onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)
-		: CreateFileA(g_iniPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-		              onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (hf == INVALID_HANDLE_VALUE)
+	if (onlyIfMissing && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES)
 		return;
 
-	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
 	char buf[8192]{};
 	int n = 0;
 	if (g_cfg.language != 0u) {
@@ -355,11 +361,21 @@ void WriteIniUtf8(bool onlyIfMissing)
 		if (extra > 0) n += extra;
 	}
 
-	DWORD written = 0;
-	WriteFile(hf, kUtf8Bom, sizeof(kUtf8Bom), &written, nullptr);
-	if (n > 0)
-		WriteFile(hf, buf, static_cast<DWORD>(n), &written, nullptr);
-	CloseHandle(hf);
+	if (n <= 0)
+		return;
+
+	// A crash halfway through must leave the previous settings intact, so never truncate the live file first.
+	wchar_t tmp[MAX_PATH + 4]{};
+	_snwprintf_s(tmp, _countof(tmp), _TRUNCATE, L"%s.tmp", path);
+	const IniWrite staged = WriteIniFile(tmp, CREATE_ALWAYS, buf, static_cast<DWORD>(n));
+	if (staged == IniWrite::Done && MoveFileExW(tmp, path, onlyIfMissing ? 0u : MOVEFILE_REPLACE_EXISTING))
+		return;
+	if (staged != IniWrite::NotOpened)
+		DeleteFileW(tmp);
+	if (staged == IniWrite::Incomplete)
+		return;
+	// The folder may forbid new files, or an editor may hold the INI open. Writing in place still works there.
+	WriteIniFile(path, onlyIfMissing ? CREATE_NEW : CREATE_ALWAYS, buf, static_cast<DWORD>(n));
 }
 
 bool IniNeedsRewrite(bool wantEnglish)
