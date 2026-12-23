@@ -21,6 +21,7 @@ struct TextureBackup {
 bool TextureBackupEnabled();
 void EnableTextureBackupAfterLoss();
 
+// The calls below may race for one backup: its fields are only touched under the storage lock.
 // Replaces the previous contents. Returns false and leaves the backup empty when there is no room.
 bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes);
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes);

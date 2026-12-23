@@ -34,6 +34,14 @@ bool                   g_warned     = false;
 View                   g_views[kViews];
 std::vector<uint64_t>  g_free[32]; // by log2 of the block size
 std::atomic<bool>      g_afterLoss{ false };
+std::atomic<bool>      g_everStored{ false }; // Lets the common "nothing is saved" case skip the lock.
+
+// Saving runs on the thread that frees the buffer, often the game thread, so its cost goes to the log.
+struct StoreCost {
+	uint32_t count = 0u, reportAt = 256u;
+	uint64_t bytes = 0u;
+	int64_t  ticks = 0, worst = 0;
+} g_cost;
 
 // Uploads come in bursts from one chunk, so a few cached views avoid mapping per texture.
 uint8_t *MapChunkLocked(uint32_t chunk)
@@ -107,9 +115,12 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
 		FreeTextureBackup(backup);
 		return false;
 	}
+	LARGE_INTEGER start{}, end{};
+	QueryPerformanceCounter(&start);
 	const uint32_t size     = static_cast<uint32_t>(bytes);
 	const uint32_t capacity = size <= kMinBlock ? kMinBlock : std::bit_ceil(size);
 	AcquireSRWLockExclusive(&g_lock);
+	g_everStored.store(true, std::memory_order_release);
 	if (backup.capacity != capacity) FreeLocked(backup);
 	bool ok = backup.Valid() || AllocLocked(backup, capacity);
 	if (ok) {
@@ -125,7 +136,24 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
 	const bool warn = !ok && !g_warned;
 	if (warn) g_warned = true;
 	const uint32_t chunks = g_chunkCount;
+	QueryPerformanceCounter(&end);
+	const int64_t ticks = end.QuadPart - start.QuadPart;
+	++g_cost.count;
+	g_cost.bytes += ok ? size : 0u;
+	g_cost.ticks += ticks;
+	if (ticks > g_cost.worst) g_cost.worst = ticks;
+	const StoreCost cost = g_cost;
+	const bool report = cost.count == cost.reportAt;
+	if (report) g_cost.reportAt *= 4u;
 	ReleaseSRWLockExclusive(&g_lock);
+	if (report) {
+		LARGE_INTEGER freq{};
+		QueryPerformanceFrequency(&freq);
+		const double ms = 1000.0 / static_cast<double>(freq.QuadPart);
+		LogInfo("TextureBackup: saved %u levels, %.1f MB in %.2f ms, slowest %.3f ms", cost.count,
+		        static_cast<double>(cost.bytes) / 1048576.0, static_cast<double>(cost.ticks) * ms,
+		        static_cast<double>(cost.worst) * ms);
+	}
 	if (warn)
 		LogWarn("TextureBackup: no room after %u MB, further textures are not saved", chunks * (kChunkBytes >> 20));
 	return ok;
@@ -133,9 +161,10 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
 
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 {
-	if (!backup.Valid() || !out || backup.size != bytes) return false;
+	if (!out) return false;
+	// Another thread may free this backup and hand its block to a new owner, so nothing is read before the lock.
 	AcquireSRWLockExclusive(&g_lock);
-	const uint8_t *view = MapChunkLocked(backup.chunk);
+	const uint8_t *view = backup.Valid() && backup.size == bytes ? MapChunkLocked(backup.chunk) : nullptr;
 	if (view) memcpy(out, view + backup.offset, bytes);
 	ReleaseSRWLockExclusive(&g_lock);
 	return view != nullptr;
@@ -143,7 +172,7 @@ bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 
 void FreeTextureBackup(TextureBackup &backup)
 {
-	if (!backup.Valid()) return;
+	if (!g_everStored.load(std::memory_order_acquire)) return;
 	AcquireSRWLockExclusive(&g_lock);
 	FreeLocked(backup);
 	ReleaseSRWLockExclusive(&g_lock);

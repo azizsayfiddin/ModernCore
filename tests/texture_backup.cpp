@@ -16,7 +16,10 @@
 
 #include "gfx/d3d11_device9.h"
 #include "core/config.h"
+#include <atomic>
 #include <cstdio>
+#include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -145,6 +148,61 @@ void TestFormat(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, const
 	mc::g_cfg.textureBackup = false;
 }
 
+// One thread restores a backup while another one drops and rewrites it, and a third reuses the freed blocks.
+void TestRace()
+{
+	constexpr size_t kBytes = 20000u;
+	TextureBackup shared;
+	std::atomic<bool> stop{ false };
+	std::atomic<int> loads{ 0 }, wrong{ 0 };
+	std::thread writer([&] {
+		std::vector<uint8_t> pixels(kBytes);
+		for (int i = 0; i < 60000; ++i) {
+			memset(pixels.data(), 1 + i % 100, kBytes);
+			StoreTextureBackup(shared, pixels.data(), kBytes);
+			FreeTextureBackup(shared);
+		}
+		stop = true;
+	});
+	std::thread other([&] {
+		const std::vector<uint8_t> pixels(kBytes, 0xEEu);
+		while (!stop) {
+			TextureBackup own[4];
+			for (auto &b : own) StoreTextureBackup(b, pixels.data(), kBytes);
+			for (auto &b : own) FreeTextureBackup(b);
+		}
+	});
+	std::vector<uint8_t> out(kBytes);
+	while (!stop) {
+		if (!LoadTextureBackup(shared, out.data(), kBytes)) continue;
+		++loads;
+		// Whole pixels of one write, never those of the other owner.
+		if (out[0] == 0xEEu || memcmp(out.data(), out.data() + 1, kBytes - 1u) != 0) ++wrong;
+	}
+	writer.join();
+	other.join();
+	std::printf("loads=%d wrong=%d\n", loads.load(), wrong.load());
+	Check(loads > 0 && wrong == 0, "a restore racing with a drop returns whole pixels or nothing");
+	Check(!shared.Valid() && !LoadTextureBackup(shared, out.data(), kBytes), "a dropped backup restores nothing");
+}
+
+void MeasureStore()
+{
+	LARGE_INTEGER freq{}, a{}, b{};
+	QueryPerformanceFrequency(&freq);
+	for (const size_t bytes : { size_t{ 8192 }, size_t{ 32768 }, size_t{ 131072 }, size_t{ 524288 }, size_t{ 2097152 } }) {
+		const std::vector<uint8_t> pixels(bytes, 7u);
+		std::vector<TextureBackup> all(64u * 1048576u / bytes);
+		QueryPerformanceCounter(&a);
+		for (auto &backup : all) StoreTextureBackup(backup, pixels.data(), bytes);
+		QueryPerformanceCounter(&b);
+		const double us = static_cast<double>(b.QuadPart - a.QuadPart) * 1e6 / static_cast<double>(freq.QuadPart);
+		for (auto &backup : all) FreeTextureBackup(backup);
+		std::printf("[PERF] bookkeeping %zu KB levels: %.1f us each, %.2f ms per MB\n", bytes / 1024u,
+		            us / static_cast<double>(all.size()), us / 64000.0);
+	}
+}
+
 void TestStorage()
 {
 	std::vector<uint8_t> in(200000u), out(in.size());
@@ -194,6 +252,8 @@ int main()
 
 	TestFormat(*dev, warp, ctx, { D3DFMT_DXT1, 8u }, "DXT1");
 	TestStorage();
+	TestRace();
+	MeasureStore();
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);
