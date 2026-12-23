@@ -300,6 +300,7 @@ public:
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
 	void FlushArenaIfNearFull(uint32_t incomingBytes);
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_pp; }
+	bool IsRecordingStateBlock() const { return m_recordingSb != nullptr; }
 	uint32_t BackBufferWidth() const { return m_mainColor ? m_mainColor->Desc().Width : m_pp.BackBufferWidth; }
 	uint32_t BackBufferHeight() const { return m_mainColor ? m_mainColor->Desc().Height : m_pp.BackBufferHeight; }
 	HWND GameHwnd() const { return m_hwnd; }

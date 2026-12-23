@@ -158,12 +158,15 @@ HRESULT STDMETHODCALLTYPE D11StateBlock9::GetDevice(IDirect3DDevice9 **pp)
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Capture()
 {
+	if (m_dev && m_dev->IsRecordingStateBlock()) return D3DERR_INVALIDCALL;
 	if (m_dev) m_dev->CaptureState(m_snap);
 	return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Apply()
 {
+	// While recording, the setters below would write this block into the one being recorded.
+	if (m_dev && m_dev->IsRecordingStateBlock()) return D3DERR_INVALIDCALL;
 	if (m_dev) m_dev->ApplyState(m_snap);
 	return D3D_OK;
 }
@@ -192,9 +195,10 @@ void ProxyD3D11Device9::FlushRwDirtyStatesIfPending()
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE type, IDirect3DStateBlock9 **pp)
 {
-	if (!pp) return D3DERR_INVALIDCALL;
+	if (!pp || (type != D3DSBT_ALL && type != D3DSBT_PIXELSTATE && type != D3DSBT_VERTEXSTATE)) return D3DERR_INVALIDCALL;
 	FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	auto *sb = new D11StateBlock9(this);
 	sb->InitStandardMask(type);
 	sb->Capture();
@@ -205,7 +209,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::BeginStateBlock()
 {
 	ApiLockGuard lock(&m_apiLock);
-	if (m_recordingSb) m_recordingSb->Release();
+	// A second module must not discard a recording another one has already started.
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	m_recordingSb = new D11StateBlock9(this);
 	return D3D_OK;
 }
