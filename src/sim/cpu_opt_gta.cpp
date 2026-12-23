@@ -939,15 +939,12 @@ HMODULE          g_vpScannedFv   = nullptr;
 SRWLOCK          g_vpCacheLock = SRWLOCK_INIT;
 RwxPageCache     g_vpRwxCache{};
 
-// Another module may have taken write access away without passing our hooks. ORing zero tests that without a system call.
-bool IsStillWritable(uintptr_t addr)
+// Another module may have changed the page without passing our hooks. Touching it would clear PAGE_GUARD, so only ask.
+bool IsStillRwx(uintptr_t addr)
 {
-	__try {
-		_InterlockedOr(reinterpret_cast<volatile long *>(addr & ~static_cast<uintptr_t>(3u)), 0);
-		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		return false;
-	}
+	MEMORY_BASIC_INFORMATION mbi{};
+	return VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+	       mbi.State == MEM_COMMIT && mbi.Protect == PAGE_EXECUTE_READWRITE;
 }
 
 BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SIZE_T dwSize,
@@ -961,7 +958,7 @@ BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SI
 		AcquireSRWLockShared(&g_vpCacheLock);
 		const bool hit = g_vpRwxCache.Contains(page);
 		ReleaseSRWLockShared(&g_vpCacheLock);
-		if (hit && IsStillWritable(addr)) {
+		if (hit && IsStillRwx(addr)) {
 			*lpflOldProtect = PAGE_EXECUTE_READWRITE;
 			return TRUE;
 		}

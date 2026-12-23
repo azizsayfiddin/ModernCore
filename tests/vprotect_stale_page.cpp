@@ -51,5 +51,38 @@ int main()
 	Check(unlock() && old == PAGE_EXECUTE_READ, "the page is opened again");
 	Check(Write(page + 5), "and can be written");
 	Check(unlock() && systemCalls == 2, "then the cache works as before");
+
+	// Whatever another module did, the caller must see what the system call reports.
+	auto *plain = static_cast<uint8_t *>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+	if (!plain) return 3;
+	auto protection = [](const void *p) {
+		MEMORY_BASIC_INFORMATION mbi{};
+		return VirtualQuery(p, &mbi, sizeof(mbi)) ? mbi.Protect : 0u;
+	};
+	constexpr DWORD kOutside[] = { PAGE_READWRITE, PAGE_READONLY, PAGE_NOACCESS, PAGE_EXECUTE_READ,
+	                               PAGE_EXECUTE_READWRITE | PAGE_GUARD, PAGE_READWRITE | PAGE_GUARD, PAGE_EXECUTE_READWRITE };
+	for (const DWORD outside : kOutside) {
+		unlock(); // The page is in the cache again.
+		VirtualProtect(page, 4096, outside, &other);
+		VirtualProtect(plain, 4096, outside, &other);
+		DWORD want = 0;
+		const BOOL nativeOk = VirtualProtect(plain + 5, 5, PAGE_EXECUTE_READWRITE, &want);
+		const BOOL ok = unlock();
+		const bool same = ok == nativeOk && old == want && protection(page) == protection(plain);
+		std::printf("outside=0x%03lX old=0x%03lX native=0x%03lX\n", outside, old, want);
+		Check(same, "same result as the system call");
+	}
+
+	LARGE_INTEGER t0{}, t1{}, t2{}, freq{};
+	QueryPerformanceFrequency(&freq);
+	constexpr int kCalls = 20000;
+	QueryPerformanceCounter(&t0);
+	for (int i = 0; i < kCalls; ++i) unlock();
+	QueryPerformanceCounter(&t1);
+	for (int i = 0; i < kCalls; ++i) VirtualProtect(plain + 5, 5, PAGE_EXECUTE_READWRITE, &other);
+	QueryPerformanceCounter(&t2);
+	std::printf("[PERF] cached call %.0f ns, VirtualProtect %.0f ns\n",
+	            static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e9 / static_cast<double>(freq.QuadPart) / kCalls,
+	            static_cast<double>(t2.QuadPart - t1.QuadPart) * 1e9 / static_cast<double>(freq.QuadPart) / kCalls);
 	return failures != 0;
 }
