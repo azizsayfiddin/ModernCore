@@ -86,6 +86,35 @@ void TestStateMachine()
 	Check(!st3.OnDeviceLost(now + 2000ull), "Failed resets: TDR 3 within 60s still gives up");
 	Check(!st3.OnResetFailed(now + 3000ull) && st3.EvaluateCooperativeLevel(now + 9000ull) == D3DERR_DEVICELOST,
 	      "Failed resets: a failed Reset cannot leave PermanentFail");
+
+	// A driver that never comes back: the game retries every cooldown until the budget runs out.
+	DeviceLossRecoveryState dead{};
+	Check(dead.OnDeviceLost(1000ull), "Dead driver: TDR");
+	uint32_t attempts = 0u;
+	uint64_t clock = 1000ull;
+	for (bool retry = true; retry && attempts < 10000u; ++attempts) {
+		clock += DeviceLossRecoveryState::kCooldownMs;
+		if (!dead.CanAttemptReset(clock)) break;
+		retry = dead.OnResetFailed(clock);
+	}
+	Check(attempts >= DeviceLossRecoveryState::kMaxFailedResets && attempts < 200u, "Dead driver: the attempts end");
+	Check(clock - 1000ull >= DeviceLossRecoveryState::kFailedResetMs, "Dead driver: but not before the time budget");
+	Check(dead.phase == DeviceLossPhase::kPermanentFail && !dead.CanAttemptReset(clock + 60000ull) &&
+	      dead.EvaluateCooperativeLevel(clock + 60000ull) == D3DERR_DEVICELOST, "Dead driver: no Reset is asked for any more");
+
+	// A slow driver: failures for 20 s, then success. The next loss starts with a full budget.
+	DeviceLossRecoveryState slow{};
+	slow.OnDeviceLost(1000ull);
+	for (clock = 1250ull; clock < 21000ull; clock += DeviceLossRecoveryState::kCooldownMs)
+		Check(slow.OnResetFailed(clock), "Slow driver: 20 seconds of failures are tolerated");
+	slow.OnResetSucceeded();
+	Check(slow.phase == DeviceLossPhase::kHealthy && slow.failedResets == 0u, "Slow driver: success clears the failures");
+	Check(slow.OnDeviceLost(40000ull) && slow.OnResetFailed(60000ull), "Slow driver: old failures do not count again");
+
+	// A minimized game: few attempts spread over minutes.
+	DeviceLossRecoveryState idle{};
+	idle.OnDeviceLost(1000ull);
+	Check(idle.OnResetFailed(2000ull) && idle.OnResetFailed(600000ull), "Rare attempts: time alone does not end recovery");
 }
 
 void TestTextureLossResetAndWarpCrossDevice()
