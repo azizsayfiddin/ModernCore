@@ -413,7 +413,9 @@ std::string FormatSrc(DWORD tok, bool isPs, bool hasRel, DWORD relTok,
 		if (hasRel) {
 			usesRel = true;
 			const char comp = "xyzw"[(relTok >> 16) & 3u];
-			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[clamp((int)%u + (int)a0.%c, 0, 255)]", idx, comp);
+			// No clamp: the bound window is always 256 constants here and D3D11 reads zero outside it. Any bound on
+			// the index makes the compiler track its range, 3x slower on skinning shaders, and the world waits for it.
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[(int)%u + (int)a0.%c]", idx, comp);
 		} else {
 			if (idx + 1u > maxC) maxC = idx + 1u;
 			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "c[%u]", idx & 255u);

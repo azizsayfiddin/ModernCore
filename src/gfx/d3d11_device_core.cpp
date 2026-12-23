@@ -966,7 +966,9 @@ HRESULT ProxyD3D11Device9::PresentInternal()
 	// cannot reenter WndProc while another thread blocks on m_apiLock.
 	if (!m_presenter.IsDeviceRemoved())
 		m_presenter.SyncExclusiveFullscreenMain(false);
-	return m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
+	const HRESULT hr = m_presentDispatch.RunLocked(m_apiLock.enabled ? &m_apiLock.cs : nullptr, [&] { return PresentLocked(tp0); });
+	if (SUCCEEDED(hr)) PrewarmSkinShaders();
+	return hr;
 }
 
 HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)

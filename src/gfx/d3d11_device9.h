@@ -11,6 +11,7 @@
 #include "map_texture_reserve.h"
 #include "recent_buffer_uploads.h"
 #include "reset_dispatch.h"
+#include "skin_shader_prewarm.h"
 #include "world2d_reproj.h"
 
 #include <atomic>
@@ -314,6 +315,7 @@ public:
 	// Bottom-of-chain d3d9.dll detour dispatch (SAMPFUNCS / MoonLoader / mimgui overlays).
 	HRESULT ResetInternal(D3DPRESENT_PARAMETERS *pPP);
 	HRESULT PresentInternal();
+	void PrewarmSkinShaders();
 	HRESULT EndSceneInternal();
 	void    SetDetourEntries(void *presentFn, void *resetFn, void *endSceneFn);
 
@@ -616,6 +618,8 @@ private:
 	D3DDEVICE_CREATION_PARAMETERS m_createParams{};
 	ApiLock                   m_apiLock{}; // Lock order #1; active only when D3DCREATE_MULTITHREADED is requested.
 	DWORD                     m_simThreadId = 0;
+	SkinShaderPrewarm         m_skinPrewarm; // [Sim]
+	uint32_t                  m_vsReceived = 0; // [Sim] CreateVertexShader calls
 	AsyncUploadQueue<AsyncUploadOp> m_asyncUploads;
 	SRWLOCK                   m_evictLock = SRWLOCK_INIT; // Lock order #3 (leaf lock; safe from RenderThread dtors).
 	std::vector<uint64_t>     m_pendingEvicts;

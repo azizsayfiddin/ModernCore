@@ -194,6 +194,11 @@ int main()
 		std::puts("FAIL: vs_1_1 skinning DXBC did not emit dynamic cb0[r...] bone indexing");
 		return 1;
 	}
+	// A bounded bone index costs most of the compile time, and a cold skinning shader holds the world until it is ready.
+	if (asmText.find("imax") != std::string::npos || asmText.find("imin") != std::string::npos) {
+		std::puts("FAIL: vs_1_1 skinning DXBC clamps the bone index");
+		return 1;
+	}
 
 	std::puts("shader_transpile_fast: PASS (REP+texld, SM3 DST+SGN, SM1.4 CND, vs_1_1 skinning)");
 	return 0;

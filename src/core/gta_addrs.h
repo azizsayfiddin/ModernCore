@@ -178,6 +178,9 @@ constexpr uintptr_t kRwD3D9LastFvf             = 0x008E2440u; // LastFVF cache (
 constexpr uintptr_t kRwD3D9LastVertexDecl      = 0x008E2444u; // LastVertexDeclaration cache (0xFFFFFFFF = invalidated)
 constexpr uintptr_t kRwD3D9RasterExtOffset     = 0x00B4E9E0u;
 constexpr uintptr_t kRwD3D9Device              = 0x00C97C28u;
+constexpr uintptr_t kRwD3D9GetVertexShader     = 0x0075EED0u; // cached lookup by key, builds and assembles on a miss
+constexpr uintptr_t kRwD3D9VertexShaderCache   = 0x00C926F8u; // 256 entries sorted by key
+constexpr uintptr_t kRwD3D9VertexShaderCount   = 0x00C94BF8u;
 constexpr uintptr_t kSceneCamera               = 0x00C1703Cu; // Scene.m_pCamera (RwCamera *)
 constexpr uintptr_t kPostFxFrontRaster         = 0x00C402D8u; // CPostEffects::pRasterFrontBuffer
 constexpr uintptr_t kPostFxSetupBackBuffer     = 0x007043D0u; // CPostEffects::SetupBackBufferVertex()

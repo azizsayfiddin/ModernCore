@@ -830,6 +830,7 @@ private:
 struct VertexCompileJob {
 	static constexpr unsigned kMaxActive = 2;
 	static VertexCompileJob *Start(ID3D11Device *device, const DWORD *code, size_t size);
+	static bool Idle() noexcept; // No compilation is running.
 	void Release();
 
 	std::atomic<unsigned> refs{2}; // [Atomic: worker + shader]

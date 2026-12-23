@@ -733,6 +733,8 @@ HRESULT STDMETHODCALLTYPE D11VertexDecl9::GetDeclaration(D3DVERTEXELEMENT9 *pEle
 
 static std::atomic<unsigned> g_activeVertexJobs{0};
 
+bool VertexCompileJob::Idle() noexcept { return g_activeVertexJobs.load(std::memory_order_acquire) == 0u; }
+
 VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, size_t n)
 {
 	if (!gpu || (gpu->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return nullptr;
