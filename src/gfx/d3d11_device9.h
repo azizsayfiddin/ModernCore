@@ -268,10 +268,10 @@ public:
 	ID3D11RenderTargetView *CreateLevelRtv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip);
 	ID3D11DepthStencilView *CreateLevelDsv(ID3D11Texture2D *tex, D3DFORMAT fmt, UINT mip, bool readOnly = false);
 	UINT ResolveMsaaSampleCount(D3DMULTISAMPLE_TYPE msType, DWORD msQual, DXGI_FORMAT fmt1, DXGI_FORMAT fmt2 = DXGI_FORMAT_UNKNOWN) const;
-	void RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
-	                        const void *data, uint32_t size, bool isDyn, bool discard);
-	void RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
-	                        const void *data, uint32_t size, bool isDyn, bool discard);
+	bool RecordUploadBuffer(D11VertexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
+	                        const void *data, uint32_t size);
+	bool RecordUploadBuffer(D11IndexBuffer9 *owner, ID3D11Buffer *buf, uint32_t off,
+	                        const void *data, uint32_t size);
 	bool RecordUploadTex2D(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                       uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 	                       const void *data, uint32_t rowPitch, bool isBC);
@@ -556,7 +556,6 @@ private:
 	friend class D11VertexBuffer9;
 	friend class D11IndexBuffer9;
 	RecentBufferUploads m_recentUploads;
-	HRESULT TakeStaticUpload(uint64_t &ticket, std::vector<uint8_t> *out);
 	HRESULT RestoreStaticBuffer(uint64_t &ticket, bool preserve, ID3D11Buffer *buf, UINT size,
 	                            const uint64_t *frame, std::vector<uint8_t> &data, ReadbackKind kind);
 
@@ -582,10 +581,14 @@ private:
 		ID3D11Texture2D          *tex   = nullptr;
 		ID3D11ShaderResourceView *srv   = nullptr;
 		uint32_t                  a = 0, b = 0, c = 0, d = 0, e = 0;
-		uint8_t                   f0 = 0, f1 = 0;
-		std::vector<uint8_t>      data;
-		RawByteBuf                texData;
+		uint8_t                   f0 = 0;
+		RawByteBuf                bytes;
 	};
+	template<class Buffer>
+	bool RecordOrQueueBuffer(AsyncUploadKind kind, Buffer *owner, ID3D11Buffer *buf, uint32_t off,
+	                         const void *data, uint32_t size);
+	template<class Buffer>
+	bool SubmitBufferUpload(Buffer *owner, ID3D11Buffer *buf, uint32_t off, const void *data, uint32_t size);
 	bool SubmitTextureUpload(D11Surface9 *owner, ID3D11Texture2D *tex, uint32_t subres,
 	                         uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *data,
 	                         uint32_t rowPitch, uint32_t bytes, uint8_t flags, RawByteBuf *queued);
