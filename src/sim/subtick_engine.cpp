@@ -38,8 +38,6 @@ constexpr uintptr_t kGameProcessFn            = 0x0053BEE0u;
 constexpr uintptr_t kTimerUpdateFn            = 0x00561B10u;
 constexpr uintptr_t kSampMouseLockSite        = 0x0053F417u;
 constexpr uintptr_t kSampKeyLockSite          = 0x00541DF5u;
-constexpr uintptr_t kAudioEngineObj           = 0x00B6BC90u;
-constexpr uintptr_t kAudioEngineServiceFn     = 0x00507750u;
 constexpr uintptr_t kTheCameraObj             = 0x00B6F028u;
 constexpr uintptr_t kCamGetFadeStatusFn       = 0x0050AE20u;
 constexpr uintptr_t kMenuActiveAddr           = 0x00BA67A4u;
@@ -179,6 +177,7 @@ std::atomic<bool>    &g_subtickExiting    = mc::SubtickFlags().exiting;
 std::atomic<bool>    &g_subtickDownsample = mc::SubtickFlags().downsample;
 std::atomic<bool>     g_subtickClampDuck{ false }, g_inSimOnlyTick{ false };
 uint32_t              g_lastActiveMode = 0;
+ThisVoidFn            g_origIdleAudioService = nullptr; // [SimThread]
 std::atomic<uint32_t> g_lastTargetSimHz{ 0u }, g_lastRenderSubmitHz{ 0u };
 int64_t g_nextSimQpc = 0, g_nextRenderQpc = 0, g_lastTickQpc = 0, g_lastTimerUpdateQpc = 0, g_subtickPaceSleepQpc = 0;
 int64_t g_lastVehSyncQpc = 0, g_lastFullIdleDurQpc = 0, g_emaSubDurQpc = 0, g_streamGraceUntilQpc = 0, g_lastPedPosQpc = 0, g_lastAudioServiceQpc = 0;
@@ -973,6 +972,35 @@ __declspec(noinline) void CallForeignSafe(uintptr_t fn, void *thisPtr)
 	}
 }
 
+void __fastcall ObserveIdleAudioService(void *engine, void *)
+{
+	if (g_inHookedIdle > 0) g_lastAudioServiceQpc = QpcNow();
+	g_origIdleAudioService(engine);
+}
+
+bool InstallIdleAudioObserver(uintptr_t site = gta::kIdleAudioServiceCall)
+{
+	if (g_origIdleAudioService) return true;
+	// The stock call loads CAudioEngine into ECX. A client may already wrap the same call.
+	constexpr uint8_t loadAudioEngine[] = {0xB9u, 0x90u, 0xBCu, 0xB6u, 0x00u};
+	uint8_t code[sizeof(loadAudioEngine) + 5]{};
+	if (!SafeReadBytes(reinterpret_cast<const void *>(site - sizeof(loadAudioEngine)), code, sizeof(code)) ||
+	    memcmp(code, loadAudioEngine, sizeof(loadAudioEngine)) != 0 || code[sizeof(loadAudioEngine)] != 0xE8u)
+		return false;
+	uint32_t rel = 0;
+	memcpy(&rel, code + sizeof(loadAudioEngine) + 1u, sizeof(rel));
+	const uintptr_t target = site + 5u + rel;
+	if (target == reinterpret_cast<uintptr_t>(&ObserveIdleAudioService) ||
+	    !ValidateJumpChainExecutable(reinterpret_cast<void *>(target))) return false;
+	uint8_t call[5]{0xE8u};
+	const uint32_t observerRel = reinterpret_cast<uintptr_t>(&ObserveIdleAudioService) - (site + 5u);
+	memcpy(call + 1, &observerRel, sizeof(observerRel));
+	g_origIdleAudioService = reinterpret_cast<ThisVoidFn>(target);
+	if (PatchBytes(site, code + sizeof(loadAudioEngine), call, sizeof(call))) return true;
+	g_origIdleAudioService = nullptr;
+	return false;
+}
+
 void RunSimOnlyIdle()
 {
 	const int64_t start = StartDebugTimer();
@@ -988,8 +1016,10 @@ void RunSimOnlyIdle()
 		CallForeignSafe(kGameProcessFn, nullptr);
 		const int64_t nowAudio = QpcNow();
 		if (ShouldRunSubtickAudioService(nowAudio, g_lastAudioServiceQpc, g_qpcFreq)) {
+			const int64_t audioStart = StartDebugTimer();
 			g_lastAudioServiceQpc = nowAudio;
-			CallForeignSafe(kAudioEngineServiceFn, reinterpret_cast<void *>(kAudioEngineObj));
+			CallForeignSafe(gta::kAudioEngineService, reinterpret_cast<void *>(gta::kAudioEngine));
+			EndDebugTimer(TickActivity::SubtickAudio, audioStart);
 		}
 	} __finally {
 		g_inSimOnlyTick.store(false, std::memory_order_release); SubtickScrollEndSubtick(changedCycleDis);
@@ -1148,6 +1178,7 @@ void __cdecl HookedIdle(void *param)
 		const int64_t tStart = QpcNow();
 		g_simTicksSinceRender = 0;
 		g_lastTickQpc = tStart;
+		// Keep the estimate when a client's Idle does not use the observed call site.
 		g_lastAudioServiceQpc = tStart;
 		RunWorldIdle(origIdle, param, batch);
 		SubtickScrollObserveSlot(false);
@@ -1307,9 +1338,10 @@ bool InstallSubtickEngine()
 	BindVehicleStreamingStep();
 	mc::input::InstallCamTargetSmoothFix();
 	InstallGpEventGuard(); const bool okIdle = InstallIdleHook(); g_installed = okIdle;
-	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d)",
+	const bool audioObserved = okIdle && InstallIdleAudioObserver();
+	LogInfo("SubtickEngine: installed (idle=%d guards=%d/%u duck=%d gp=%d hiRes=%d audioObserved=%d)",
 	        okIdle ? 1 : 0, nGuards, static_cast<unsigned>(sizeof(g_guards) / sizeof(g_guards[0])),
-	        g_duckVtblInstalled ? 1 : 0, g_gpEventInstalled ? 1 : 0, g_highResTimer ? 1 : 0);
+	        g_duckVtblInstalled ? 1 : 0, g_gpEventInstalled ? 1 : 0, g_highResTimer ? 1 : 0, audioObserved ? 1 : 0);
 	return okIdle;
 }
 

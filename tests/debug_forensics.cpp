@@ -202,6 +202,7 @@ void TestManualTrace()
 		s.sceneMs = 36.24f;
 		s.activity.us[mc::TickActivity::RemotePedsFull] = 642;
 		s.activity.us[mc::TickActivity::SubtickWorld] = 1740;
+		s.activity.us[mc::TickActivity::SubtickAudio] = 240;
 		s.skin = {49, 3, 0, 7, 333, 8, 4, 1, 0, 1, 1};
 		s.skin.Empty(1340, 46);
 		s.skin.Empty(200, 19);
@@ -231,8 +232,8 @@ void TestManualTrace()
 		if (manual) {
 			Check(out.find("move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b") != out.npos,
 			      "No movement state, expensive shader or colour filter on tick");
-			Check(out.find("cf_b,remote_peds,remote_peds_full,subtick_world\n") != out.npos &&
-			      out.find(",0,642,1740\n[/MC_ACTIVITY_V1]") != out.npos, "Missing crowd sampling or subtick world time");
+			Check(out.find("cf_b,remote_peds,remote_peds_full,subtick_world,subtick_audio\n") != out.npos &&
+			      out.find(",0,642,1740,240\n[/MC_ACTIVITY_V1]") != out.npos, "Missing crowd or subtick timing");
 			Check(out.find("alpha_zero,no_indices,geometry_fallback,pose_fallback,texture_fallback,offscreen_native,empty_verts,empty_bones") != std::string::npos,
 			      "Empty and native skin decisions are indistinguishable");
 			Check(out.find("kept=1 omitted=0 unmatchedExec=1]") != std::string::npos, "Old replay joined to wrong tick");
@@ -284,7 +285,7 @@ void TestEarlyIncident()
 	DebugSessionExtraAppendReport(out);
 	Check(out.size() < 2 * 1024 * 1024 && out.find("[MC_INCIDENT frame=40 seq=7 syncUs=73000") != out.npos &&
 	      out.find("shaderKey=567 shaderMaxUs=32000") != out.npos, "Wrapped away first stall context");
-	Check(out.find("remotePedsUs=0 remotePedsFullUs=642 subtickWorldUs=0]") != out.npos &&
+	Check(out.find("remotePedsUs=0 remotePedsFullUs=642 subtickWorldUs=0 subtickAudioUs=0]") != out.npos &&
 	      out.find("op=remotePedsFull calls=1 totalUs=642 worstTickUs=642 frame=40 seq=7") != out.npos,
 	      "Wrapped away the worst remote-ped sampling cost");
 }
@@ -334,7 +335,7 @@ void TestIntervalCosts()
 	Check(out.find("surface=2 vb=5 ib=5 failed=1") != out.npos, "Unclassified buffer reads");
 	Check(out.find("op=sync calls=12 totalUs=12000 worstTickUs=12000 frame=77 seq=107") != out.npos,
 	      "Zero slot time must not hide a blocked sync");
-	Check(out.find(",-99,41,3,852,4,2,0,7500,0,0,0,0\n") != out.npos, "Wrong player input, shader or colour filter");
+	Check(out.find(",-99,41,3,852,4,2,0,7500,0,0,0,0,0\n") != out.npos, "Wrong player input, shader or colour filter");
 	Check(out.find("\n77,107,0,0,3,0,12000,") != out.npos, "Missing tick-to-activity link");
 }
 

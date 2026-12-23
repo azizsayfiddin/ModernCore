@@ -194,7 +194,7 @@ public:
 			add(r.moveX); add(r.moveY); add(r.input); add(r.shaderKey); add(r.shaderMax);
 			add(r.cfMode); add(r.cf[0]); add(r.cf[1]); add(r.cf[2]);
 			add(r.op[TickActivity::RemotePeds]); add(r.op[TickActivity::RemotePedsFull]);
-			add(r.op[TickActivity::SubtickWorld]);
+			add(r.op[TickActivity::SubtickWorld]); add(r.op[TickActivity::SubtickAudio]);
 			p[-1] = '\n';
 			if (static_cast<size_t>(end - activity + (p - line)) > limit) break;
 			activity -= p - line;
@@ -205,7 +205,7 @@ public:
 		out += header;
 		out += "frame,seq,world,pre_render,hud,subtick,sync,submit,main_pause,game_event,pads,shader_hit,shader_miss,"
 		       "vb,ib,failed,before_copy,vehicle_step_mm,cut_mask,"
-		       "move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b,remote_peds,remote_peds_full,subtick_world\n";
+		       "move_x,move_y,input_mask,shader_key,shader_max,cf_mode,cf_r,cf_g,cf_b,remote_peds,remote_peds_full,subtick_world,subtick_audio\n";
 		out.append(activity, end);
 		out += "[/MC_ACTIVITY_V1]\n";
 		const size_t before = out.size();
