@@ -52,6 +52,7 @@ int main(int argc, char **)
 	                            D3D11_SDK_VERSION, &dev, nullptr, &ctx))) return 2;
 	auto *exec = new mc::gfx::D3D11Executor;
 	bool ok = exec->Init(dev.Get(), ctx.Get());
+	const bool useShaderResolve = exec->CanResolveByLight();
 	ComPtr<ID3DBlob> vb, pb;
 	ComPtr<ID3D11VertexShader> vs;
 	ComPtr<ID3D11PixelShader> ps;
@@ -116,6 +117,7 @@ int main(int argc, char **)
 			const float top = 6.0f + step / 64.0f;
 			const float data[8] = { top, top + width, 0.0f, 0.0f, 0.62f, 0.62f, 0.62f, 1.0f };
 			const float bg[4] = { 0.08f, 0.08f, 0.08f, 1.0f };
+			uint8_t reference[2][kH][4]{};
 			for (int fixed = 0; fixed < 4; ++fixed) {
 				ctx->ClearRenderTargetView(msRtv.Get(), bg);
 				ctx->UpdateSubresource(cb.Get(), 0u, nullptr, data, 0u, 0u);
@@ -148,6 +150,12 @@ int main(int argc, char **)
 				} else if (fixed) exec->BlitToBackbuffer(outRtv.Get(), kW, kH, msSrv.Get(), false, true, true);
 				else       ctx->ResolveSubresource(out.Get(), 0u, ms.Get(), 0u, DXGI_FORMAT_B8G8R8A8_UNORM);
 				if (!read()) { ok = false; break; }
+				if (fixed < 2) {
+					memcpy(reference[fixed], px, sizeof(px));
+				} else if (memcmp(reference[useShaderResolve ? 1 : 0], px, sizeof(px)) != 0) {
+					printf("FAIL %ux: StretchRect selected the wrong resolve for this adapter\n", samples);
+					ok = false;
+				}
 				double sum = 0.0;
 				for (UINT y = 2; y < 14u; ++y) sum += Light(px[y][1]) - Light(20u);
 				double peak = 0.0;
@@ -160,12 +168,13 @@ int main(int argc, char **)
 		for (int k = 0; k < 4; ++k) flicker[k] = sqrt((std::max)(0.0, peakSq[k] / 64.0 - peakSum[k] * peakSum[k] / 4096.0));
 		printf("%ux: %.2f px line, brightness flicker: old resolve %.1f, new %.1f, StretchRect %.1f and %.1f\n",
 		       samples, width, flicker[0], flicker[1], flicker[2], flicker[3]);
-		const double worst = (std::max)({ flicker[1], flicker[2], flicker[3] });
+		const double worst = useShaderResolve ? (std::max)({ flicker[1], flicker[2], flicker[3] }) : flicker[1];
 		if (samples == 8u && worst > flicker[0] * (width < 0.2f ? 1.1 : width < 0.9f ? 1.05 : 0.7)) {
 			printf("FAIL %ux: a %.2f px line still flickers\n", samples, width); ok = false;
 		}
 		if (width < 0.9f) continue;
-		const double before = lo[0] / hi[0], after = (std::min)({ lo[1] / hi[1], lo[2] / hi[2], lo[3] / hi[3] });
+		const double before = lo[0] / hi[0], direct = lo[1] / hi[1];
+		const double after = useShaderResolve ? (std::min)({ direct, lo[2] / hi[2], lo[3] / hi[3] }) : direct;
 		printf("%ux: least/most light of a moving 0.94 px rail: old resolve %.2f, new %.2f, StretchRect %.2f and %.2f\n",
 		       samples, before, lo[1] / hi[1], lo[2] / hi[2], lo[3] / hi[3]);
 		// The rail covers a whole number of samples (3 or 4 of 4, 7 or 8 of 8), so some change always remains.
