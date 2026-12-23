@@ -1207,6 +1207,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	ApiLockGuard lock(&m_apiLock);
 	DrainAsyncUploads();
 	if (!surf || !surf->D3DTex()) return false;
+	// Decoded BGRA8 has four times the rows of its block storage and would run past the CPU buffer.
+	if (surf->NeedsCpuConv() && IsBlockCompressedD3D9Format(surf->Desc().Format)) return false;
 	const bool dbgAct = IsDebugSessionActive();
 	if (dbgAct)
 		DebugSessionRecordReadback(reason, surf->Desc().Width, surf->Desc().Height,
