@@ -12,6 +12,7 @@
 #include "../core/samp_detect.h"
 #include "../core/telemetry.h"
 #include "../input/camera_1000hz.h"
+#include "../input/raw_input_thread.h"
 
 #include <atomic>
 #include <math.h>
@@ -1031,6 +1032,7 @@ void ShutdownOverlayController()
 bool HandleOverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	if (msg == WM_ACTIVATEAPP && wParam == FALSE) {
+		input::RawInputThread::Instance().ResetAbsoluteInput();
 		if (g_st.dragRow >= 0) {
 			g_st.dragRow = -1;
 			if (GetCapture() == hwnd) ReleaseCapture();

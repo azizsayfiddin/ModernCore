@@ -65,6 +65,7 @@ bool RawInputThread::Start(HWND gameHwnd)
 void RawInputThread::Stop()
 {
 	m_running.store(false, std::memory_order_release);
+	ResetAbsoluteInput();
 }
 
 bool RawInputThread::IsGameFocused() const
@@ -111,7 +112,7 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 		m_lastGateMs.store(nowMs ? nowMs : 1u, std::memory_order_relaxed);
 	}
 	if (!gateOk) {
-		m_absPos.store(kNoAbsPos, std::memory_order_relaxed);
+		ResetAbsoluteInput();
 		return;
 	}
 
@@ -120,13 +121,23 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 	LONG dx = m.lLastX, dy = m.lLastY;
 	if (m.usFlags & MOUSE_MOVE_ABSOLUTE) {
 		const bool desk = (m.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
-		const int32_t x = MulDiv(m.lLastX, GetSystemMetrics(desk ? SM_CXVIRTUALSCREEN : SM_CXSCREEN), 65535);
-		const int32_t y = MulDiv(m.lLastY, GetSystemMetrics(desk ? SM_CYVIRTUALSCREEN : SM_CYSCREEN), 65535);
-		const int64_t pos  = static_cast<int64_t>((static_cast<uint64_t>(static_cast<uint32_t>(y)) << 32u) | static_cast<uint32_t>(x));
-		const int64_t prev = m_absPos.exchange(pos, std::memory_order_relaxed);
-		// The first position only sets the origin, otherwise the camera would jump.
-		dx = (prev == kNoAbsPos) ? 0 : x - static_cast<int32_t>(static_cast<uint32_t>(prev));
-		dy = (prev == kNoAbsPos) ? 0 : y - static_cast<int32_t>(prev >> 32);
+		const POINT size{ GetSystemMetrics(desk ? SM_CXVIRTUALSCREEN : SM_CXSCREEN),
+		                  GetSystemMetrics(desk ? SM_CYVIRTUALSCREEN : SM_CYSCREEN) };
+		const POINT pos{ MulDiv(m.lLastX, size.x, 65535), MulDiv(m.lLastY, size.y, 65535) };
+		AcquireSRWLockExclusive(&m_absLock);
+		// An absolute position can only be compared with the same device and coordinate space.
+		const bool hadOrigin = m_absValid.exchange(true, std::memory_order_relaxed);
+		const bool sameOrigin = hadOrigin && m_absDevice == ri->header.hDevice && m_absVirtualDesktop == desk &&
+		                        m_absSize.x == size.x && m_absSize.y == size.y && !(m.usFlags & MOUSE_ATTRIBUTES_CHANGED);
+		dx = sameOrigin ? pos.x - m_absOrigin.x : 0;
+		dy = sameOrigin ? pos.y - m_absOrigin.y : 0;
+		m_absOrigin = pos;
+		m_absSize = size;
+		m_absDevice = ri->header.hDevice;
+		m_absVirtualDesktop = desk;
+		ReleaseSRWLockExclusive(&m_absLock);
+	} else if (m_absValid.load(std::memory_order_relaxed)) {
+		ResetAbsoluteInput();
 	}
 	const bool moved = dx != 0 || dy != 0;
 	int64_t pktQpc = 0;

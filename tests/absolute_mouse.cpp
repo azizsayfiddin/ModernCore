@@ -17,16 +17,17 @@
 
 using mc::input::RawInputThread;
 struct Fixture {
-	friend void Send(Fixture, RawInputThread &, bool, USHORT, LONG, LONG);
+	friend void Send(Fixture, RawInputThread &, bool, USHORT, LONG, LONG, HANDLE);
 };
 template<auto LastGate, auto GateOk>
 struct Access {
-	friend void Send(Fixture, RawInputThread &input, bool gate, USHORT flags, LONG x, LONG y)
+	friend void Send(Fixture, RawInputThread &input, bool gate, USHORT flags, LONG x, LONG y, HANDLE device)
 	{
 		(input.*GateOk).store(gate, std::memory_order_relaxed);
 		(input.*LastGate).store(GetTickCount(), std::memory_order_relaxed);
 		RAWINPUT packet{};
 		packet.header.dwType = RIM_TYPEMOUSE;
+		packet.header.hDevice = device;
 		packet.data.mouse.usFlags = flags;
 		packet.data.mouse.lLastX = x;
 		packet.data.mouse.lLastY = y;
@@ -34,6 +35,11 @@ struct Access {
 	}
 };
 template struct Access<&RawInputThread::m_lastGateMs, &RawInputThread::m_cachedGateOk>;
+
+static void Send(Fixture f, RawInputThread &input, bool gate, USHORT flags, LONG x, LONG y)
+{
+	Send(f, input, gate, flags, x, y, nullptr);
+}
 
 static int failures;
 static void Expect(const char *what, int32_t wantX, int32_t wantY)
@@ -64,5 +70,16 @@ int main()
 	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP, 0, 0);
 	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP, 65535, 0);
 	Expect("virtual desktop", w + 3 + vw, 4 - h);
+	const HANDLE tablet = reinterpret_cast<HANDLE>(1u);
+	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE | MOUSE_VIRTUAL_DESKTOP, 0, 0, tablet);
+	Expect("an independent absolute device starts from its own origin", w + 3 + vw, 4 - h);
+	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE, 30000, 0, tablet);
+	Expect("switching coordinate spaces does not move the camera", w + 3 + vw, 4 - h);
+	Send(Fixture{}, input, true, MOUSE_MOVE_RELATIVE, 1, 0, tablet);
+	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE, 0, 0, tablet);
+	Expect("switching back from relative mode starts a new origin", w + 4 + vw, 4 - h);
+	input.ResetAbsoluteInput();
+	Send(Fixture{}, input, true, MOUSE_MOVE_ABSOLUTE, 65535, 0, tablet);
+	Expect("focus loss without a raw packet still resets the origin", w + 4 + vw, 4 - h);
 	return failures != 0;
 }
