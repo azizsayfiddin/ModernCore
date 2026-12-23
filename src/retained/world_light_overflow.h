@@ -37,7 +37,7 @@ struct WorldLightSet {
 			for (int c = 0; c < 3; ++c) if (a.rgb[c] != b.rgb[c]) return a.rgb[c] > b.rgb[c];
 			if (a.type != b.type) return a.type < b.type;
 			if (a.type == 1) for (int c = 0; c < 3; ++c) if (a.dir[c] != b.dir[c]) return a.dir[c] < b.dir[c];
-			return false;
+			return a.entity < b.entity;
 		};
 		if (!heap) {
 			std::make_heap(lights, lights + count, nearer);

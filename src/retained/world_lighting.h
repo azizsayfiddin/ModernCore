@@ -56,20 +56,20 @@ inline bool PackWorldLight(const GamePointLight &src, gfx::WorldLight &dst)
 // Dense rows of the same colour often sample a single luminous surface. Keep their peak
 // RGB, but share one projected area (r^2) instead of multiplying its reach by the sample count.
 // Distance and colour weights fade continuously as two rows approach or move apart.
-inline void ShareLightArea(gfx::WorldLightGrid &grid, float *radii, uint32_t count)
+inline void ShareLightArea(gfx::WorldLightGrid &grid, float *radii, const uint32_t *owners, uint32_t count)
 {
 	if (count < 3u) return;
 	float neighbours[gfx::kWorldLightCount]{};
 	float colour[gfx::kWorldLightCount][3];
 	for (uint32_t i = 0; i < count; ++i) {
 		const auto &a = grid.lights[i];
-		if (a.rgbSpot[3] != 0.f) continue;
+		if (!owners[i] || a.rgbSpot[3] != 0.f) continue;
 		const float peak = (std::max)(a.rgbSpot[0], (std::max)(a.rgbSpot[1], a.rgbSpot[2]));
 		for (int c = 0; c < 3; ++c) colour[i][c] = a.rgbSpot[c] / peak;
 		const float inner2 = .01f * radii[i] * radii[i];
 		for (uint32_t j = 0; j < i; ++j) {
 			const auto &b = grid.lights[j];
-			if (b.rgbSpot[3] != 0.f || radii[i] != radii[j]) continue;
+			if (owners[i] != owners[j] || b.rgbSpot[3] != 0.f || radii[i] != radii[j]) continue;
 			const float x = a.posInvR2[0] - b.posInvR2[0], y = a.posInvR2[1] - b.posInvR2[1], z = a.posInvR2[2] - b.posInvR2[2];
 			const float d2 = x*x + y*y + z*z;
 			if (d2 >= 4.f * inner2) continue;
@@ -97,14 +97,16 @@ inline void BuildWorldLights(gfx::WorldLightFrame &frame, const GamePointLight *
 	frame.count = 0;
 	if (!lights || !n) return;
 	float radii[gfx::kWorldLightCount];
+	uint32_t owners[gfx::kWorldLightCount];
 	auto &grid = frame.grid;
 	for (uint32_t i = 0; i < n && frame.count < gfx::kWorldLightCount; ++i) {
 		const auto &s = lights[i];
 		if (!PackWorldLight(s, grid.lights[frame.count])) continue;
+		owners[frame.count] = s.entity;
 		radii[frame.count++] = s.radius;
 	}
 	if (!frame.count) return;
-	ShareLightArea(grid, radii, frame.count);
+	ShareLightArea(grid, radii, owners, frame.count);
 	for (uint32_t i = 0; i < frame.count; ++i) {
 		for (int c = 0; c < 3; ++c) {
 			const float v = grid.lights[i].posInvR2[c];

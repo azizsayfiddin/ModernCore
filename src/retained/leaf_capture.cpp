@@ -133,7 +133,7 @@ uint32_t ReadActiveLightCount(uintptr_t address)
 	// Validated once from the game's live load instruction. Avoid VirtualQuery per emitter.
 	__try {
 		return address ? *reinterpret_cast<const uint32_t *>(address) : 0u;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 		return 0u;
 	}
 }
@@ -168,7 +168,8 @@ void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float r
 	float eye[3];
 	if (g_overflow.Matches(id, kept)) memcpy(eye, g_overflow.eye, sizeof(eye));
 	else if (!ReadLightCamera(eye)) return;
-	const GamePointLight light{{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, radius, {r, g, b}, 0u, type, fog, uint8_t(shadows), 0u};
+	const auto entity = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(owner));
+	const GamePointLight light{{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, radius, {r, g, b}, entity, type, fog, uint8_t(shadows), 0u};
 	g_overflow.Add(id, kept, eye, light);
 }
 
@@ -427,7 +428,7 @@ bool TryCaptureBuildingAtomic(rw::RpAtomic *atomic, uint32_t geomFlags, bool isD
 
 	const bool atomicWillBeLit = (geomFlags & rw::kRpGeomLight) != 0;
 	const bool hasNormals = cg->hasNormals && (geomFlags & rw::kRpGeomNormals) != 0;
-	const bool spatial = atomicWillBeLit && UseWorldLights(isCarPipe, PedAttachLock::IsInVehicleRender(),
+	const bool spatial = atomicWillBeLit && LightBindings().count && UseWorldLights(isCarPipe, PedAttachLock::IsInVehicleRender(),
 	                                                    PedAttachLock::IsInPedRender(), PedAttachLock::IsInPedWeaponRender());
 	RwLightSnap curLights{};
 	uint32_t packedLight = 0u;

@@ -28,6 +28,7 @@ static void MakeScene(GamePointLight *a)
 		s.rgb[0] = .7584f;
 		s.rgb[2] = far ? .7584f : 0.f;
 		s.radius = 40.f;
+		s.entity = far ? 2u : 1u;
 	}
 	a[44].type = 1u;
 	a[44].pos[1] = 19.f;
@@ -119,7 +120,13 @@ static void TestRadiusAndCells()
 	}
 	rows[1].pos[0] = .2f;
 	rows[2].pos[0] = .4f;
+	BuildWorldLights(f, rows, 3);
+	Check(std::abs(f.grid.lights[0].posInvR2[3] * 196.f - 1.f) < 1e-5f, "nearby lights without ownership lost range");
+	for (unsigned i = 0; i < 3; ++i) rows[i].entity = i + 1u;
+	BuildWorldLights(f, rows, 3);
+	Check(std::abs(f.grid.lights[0].posInvR2[3] * 196.f - 1.f) < 1e-5f, "independent lamps lost range");
 	rows[2].rgb[1] = 1.f;
+	for (unsigned i = 0; i < 3; ++i) rows[i].entity = 1u;
 	BuildWorldLights(f, rows, 3);
 	Check(std::abs(f.grid.lights[0].posInvR2[3] * 196.f - 1.f) < 1e-5f, "independent colour or lamp pair lost range");
 	for (const auto &cell : f.grid.cells) Check(!(cell[1] | cell[2] | cell[3]), "stale candidates after grid shrank");
