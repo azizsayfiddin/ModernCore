@@ -48,6 +48,8 @@ int main()
 
 	DWORD size = 1u;
 	Check(PrivateDataStore::Get(store, kKey, nullptr, &size) == D3D_OK && size == sizeof(IUnknown *), "size query succeeds");
+	size = 0u;
+	Check(PrivateDataStore::Get(store, kKey, nullptr, &size) == D3D_OK && size == sizeof(IUnknown *), "size query from zero");
 	IUnknown *got = nullptr;
 	size = 1u;
 	Check(PrivateDataStore::Get(store, kKey, &got, &size) == D3DERR_MOREDATA && size == sizeof(IUnknown *) && !got, "a short buffer reports the size");

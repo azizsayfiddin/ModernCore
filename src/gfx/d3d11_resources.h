@@ -272,9 +272,9 @@ struct PrivateDataStore {
 		for (const auto &e : slot->entries) {
 			if (memcmp(&e.guid, &guid, sizeof(GUID)) != 0) continue;
 			const DWORD need = e.unk ? static_cast<DWORD>(sizeof(IUnknown *)) : static_cast<DWORD>(e.bytes.size());
+			if (!data) { *size = need; return D3D_OK; } // Size query: *size is only an output here.
 			const bool fits = *size >= need;
 			*size = need;
-			if (!data) return D3D_OK; // Size query.
 			if (!fits) return D3DERR_MOREDATA;
 			if (e.unk) {
 				e.unk->AddRef();
