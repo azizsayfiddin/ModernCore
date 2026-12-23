@@ -1165,7 +1165,8 @@ void D3D11Executor::ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Tex
 	static_cast<ID3D11Texture2D *>(src)->GetDesc(&sd); dst->GetDesc(&dd);
 	const bool colour8 = sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || sd.Format == DXGI_FORMAT_B8G8R8X8_UNORM ||
 	                     sd.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
-	if (dstRtv && colour8 && sd.Format == dd.Format && sd.ArraySize == 1u && (sd.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+	if (dstRtv && CanResolveByLight() && colour8 && sd.Format == dd.Format && sd.ArraySize == 1u &&
+	    (sd.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
 		ID3D11Resource *viewed = nullptr;
 		if (m_resolveSrcSrv) { m_resolveSrcSrv->GetResource(&viewed); viewed->Release(); }
 		if (viewed != src) {
@@ -1247,7 +1248,7 @@ ID3D11ShaderResourceView *D3D11Executor::ResolveMsaaStretch(ID3D11Texture2D *src
 			if (m_msaaStretchTex) { m_msaaStretchTex->Release(); m_msaaStretchTex = nullptr; }
 			return nullptr;
 		}
-		m_dev->CreateRenderTargetView(m_msaaStretchTex, nullptr, &m_msaaStretchRtv); // null only costs the light-correct resolve
+		if (CanResolveByLight()) m_dev->CreateRenderTargetView(m_msaaStretchTex, nullptr, &m_msaaStretchRtv);
 		m_msaaStretchW = w; m_msaaStretchH = h; m_msaaStretchFmt = fmt;
 	}
 	ResolveColour(srcTex, srcSubres, m_msaaStretchTex, 0u, m_msaaStretchRtv);

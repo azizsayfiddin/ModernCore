@@ -3,6 +3,7 @@
 #include "../core/gta_addrs.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/rw_types.h"
 #include <cstring>
 
 namespace mc::sim {
@@ -122,6 +123,9 @@ void PrepareGameStates(bool begin)
 		{ 30, 100u }, // alpha test reference, RenderRoadsignAtomic leaves its own value behind
 	};
 	static uintptr_t s_saved[_countof(kStates)]{};
+	static rw::RpLight *s_ambient = nullptr, *s_directional = nullptr;
+	static rw::RwRGBAReal s_ambientColor{};
+	static uint8_t s_ambientPrivateFlags = 0u, s_directionalFlags = 0u;
 	const auto *engine = *reinterpret_cast<const uint8_t *const *>(gta::kRwEngineInstance);
 	const auto set = *reinterpret_cast<const SetStateFn *>(engine + 0x20u);
 	const auto get = *reinterpret_cast<const GetStateFn *>(engine + 0x24u);
@@ -129,9 +133,25 @@ void PrepareGameStates(bool begin)
 		if (begin) get(kStates[i].id, &s_saved[i]);
 		set(kStates[i].id, reinterpret_cast<void *>(begin ? kStates[i].value : s_saved[i]));
 	}
-	if (!begin) return;
-	reinterpret_cast<SceneFn>(gta::kDeActivateDirectional)();
-	reinterpret_cast<SceneFn>(gta::kSetAmbientColours)();
+	if (begin) {
+		s_ambient = *reinterpret_cast<rw::RpLight *const *>(gta::kLightAmbient);
+		s_directional = *reinterpret_cast<rw::RpLight *const *>(gta::kLightDirect);
+		if (s_directional) {
+			s_directionalFlags = s_directional->object.object.flags;
+			reinterpret_cast<SceneFn>(gta::kDeActivateDirectional)();
+		}
+		if (s_ambient) {
+			s_ambientColor = s_ambient->color;
+			s_ambientPrivateFlags = s_ambient->object.object.privateFlags;
+			reinterpret_cast<SceneFn>(gta::kSetAmbientColours)();
+		}
+	} else {
+		if (s_directional) s_directional->object.object.flags = s_directionalFlags;
+		if (s_ambient) {
+			s_ambient->color = s_ambientColor;
+			s_ambient->object.object.privateFlags = s_ambientPrivateFlags;
+		}
+	}
 }
 
 } // namespace

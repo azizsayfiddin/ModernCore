@@ -19,7 +19,8 @@ namespace {
 
 // Persistent disk DXBC shader cache (eliminates 25-50ms D3DCompile hitches on Amazing/Arizona).
 constexpr uint32_t kShaderCacheMagic = 0x4353434Du; // "MCSC"
-constexpr uint32_t kShaderCacheVer   = 19u; // v19: t0 may be an sRGB copy; v18: fix vs_1_1 implicit a0.x relative const addressing (no extra relTok DWORD) + floor() on mov a0.x.
+constexpr uint32_t kShaderCacheVer   = 18u;
+constexpr uint8_t kStage0SrgbCacheFlag = 8u;
 constexpr uint32_t kMaxShaderCacheBytes = 64u * 1024u * 1024u;
 
 struct DiskShaderRecHdr {
@@ -27,7 +28,7 @@ struct DiskShaderRecHdr {
 	uint8_t  isPs;
 	uint8_t  majorVer;
 	uint8_t  minorVer;
-	uint8_t  flags; // bit0=usesRelativeConst, bit1=usesBoolConst, bit2=wroteFog
+	uint8_t  flags; // bit0=usesRelativeConst, bit1=usesBoolConst, bit2=wroteFog, bit3=stage 0 sRGB
 	uint32_t samplerMask;
 	uint32_t maxConstF;
 	uint32_t defBoolMask;
@@ -194,6 +195,11 @@ void EnsureShaderCacheLoaded()
 									if (h.numInlines > 256u || h.numVsInputs > 32u || dxBytes == 0u || dxBytes > 4u * 1024u * 1024u ||
 									    dxAtBytes > 4u * 1024u * 1024u || off + recBytes > rd)
 										break;
+									// Only pixel shaders that read stage 0 need rebuilding for sRGB world mips.
+									if (h.isPs && (h.samplerMask & 1u) && !(h.flags & kStage0SrgbCacheFlag)) {
+										off += recBytes;
+										continue;
+									}
 									off += sizeof(h);
 									if (lr->ramBytes + recBytes > kMaxShaderCacheBytes) { off += inlBytes + vsiBytes + dxBytes + dxAtBytes; continue; }
 									CachedShaderBlob b{};
@@ -266,7 +272,8 @@ void StoreShaderCache(const TranspiledShader &ts)
 	h.isPs        = ts.isPixelShader ? 1u : 0u;
 	h.majorVer    = ts.majorVer;
 	h.minorVer    = ts.minorVer;
-	h.flags       = (ts.usesRelativeConst ? 1u : 0u) | (ts.usesBoolConst ? 2u : 0u) | (ts.wroteFog ? 4u : 0u);
+	h.flags       = (ts.usesRelativeConst ? 1u : 0u) | (ts.usesBoolConst ? 2u : 0u) | (ts.wroteFog ? 4u : 0u) |
+	                ((ts.isPixelShader && (ts.samplerMask & 1u)) ? kStage0SrgbCacheFlag : 0u);
 	h.samplerMask = ts.samplerMask;
 	h.maxConstF   = ts.maxConstF;
 	h.defBoolMask = ts.defBoolMask;

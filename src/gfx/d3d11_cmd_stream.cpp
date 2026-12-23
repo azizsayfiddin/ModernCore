@@ -534,7 +534,8 @@ bool D3D11Executor::Execute(const FrameCmdBuffer &buf, bool isReplay,
 				sd.Format == dd.Format, c.forceBlit != 0u, c.dstRtv != nullptr);
 			if (mode == StretchTransferMode::kResolveDirect) {
 				// A copy target often has no view yet. SkyGFX draws this copy back over the scene, so it needs the same resolve.
-				if (!c.dstRtv && sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM && ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height))
+				if (!c.dstRtv && CanResolveByLight() && sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+				    ResolveMsaaStretch(srcTex, srcSubres, sd.Format, sd.Width, sd.Height))
 					m_ctx->CopySubresourceRegion(c.dstTex, c.dstSubres, 0, 0, 0, m_msaaStretchTex, 0u, nullptr);
 				else
 					ResolveColour(srcTex, srcSubres, c.dstTex, c.dstSubres, c.dstRtv);

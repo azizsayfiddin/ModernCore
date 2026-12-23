@@ -899,6 +899,7 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 		const bool gammaActive = NeedsShaderGamma();
 		if (gammaActive) SyncGammaLutOnRenderThread();
 		bool copied = false;
+		bool sourceMsaa = false;
 		if (m_bbTex && colorSrv == m_replayColorSrv && m_replayColorTex && m_replayMatchSwap) {
 			if (gammaActive) m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, true, true);
 			else             m_ctx->CopyResource(m_bbTex, m_replayColorTex);
@@ -911,9 +912,10 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 				if (SUCCEEDED(srcRes->QueryInterface(IID_PPV_ARGS(&srcTex))) && srcTex) {
 					D3D11_TEXTURE2D_DESC td{};
 					srcTex->GetDesc(&td);
+					sourceMsaa = td.SampleDesc.Count > 1u;
 					const bool exact1to1 = (td.Width == m_swapW && td.Height == m_swapH && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM && td.MipLevels == 1u && td.ArraySize == 1u);
 					if (!gammaActive && exact1to1) {
-						if (td.SampleDesc.Count > 1u) m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, false, true, true);
+						if (sourceMsaa) m_exec.ResolveColour(srcTex, 0u, m_bbTex, 0u, m_bbRtv);
 						else                          m_ctx->CopyResource(m_bbTex, srcTex);
 						copied = true;
 					} else if (td.SampleDesc.Count > 1u && td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
@@ -923,14 +925,17 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 							D3D11_TEXTURE2D_DESC rtd{ td.Width, td.Height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0 };
 							if (m_msaaResolveRtv) { m_msaaResolveRtv->Release(); m_msaaResolveRtv = nullptr; }
 							if (SUCCEEDED(m_dev->CreateTexture2D(&rtd, nullptr, &m_msaaResolveTex)) && m_msaaResolveTex) {
-								m_dev->CreateRenderTargetView(m_msaaResolveTex, nullptr, &m_msaaResolveRtv);
+								if (m_exec.CanResolveByLight()) m_dev->CreateRenderTargetView(m_msaaResolveTex, nullptr, &m_msaaResolveRtv);
 								m_dev->CreateShaderResourceView(m_msaaResolveTex, nullptr, &m_msaaResolveSrv);
 								m_msaaResolveW = td.Width; m_msaaResolveH = td.Height;
 							}
 						}
-						if (m_msaaResolveRtv && m_msaaResolveSrv) {
-							m_exec.BlitToBackbuffer(m_msaaResolveRtv, td.Width, td.Height, colorSrv, false, true, true);
+						if (m_msaaResolveTex && m_msaaResolveSrv) {
+							m_exec.ResolveColour(srcTex, 0u, m_msaaResolveTex, 0u, m_msaaResolveRtv);
 							m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, m_msaaResolveSrv, gammaActive, td.Width == m_swapW && td.Height == m_swapH);
+							copied = true;
+						} else if (exact1to1) {
+							m_ctx->ResolveSubresource(m_bbTex, 0u, srcTex, 0u, td.Format);
 							copied = true;
 						}
 					} else if (gammaActive && exact1to1 && td.SampleDesc.Count == 1u) {
@@ -942,7 +947,8 @@ void D3D11Presenter::PresentBackbuffer(ID3D11ShaderResourceView *colorSrv, bool 
 				srcRes->Release();
 			}
 		}
-		if (!copied)
+		// The ordinary blit shader requires a single-sample SRV, even when intermediate allocation failed.
+		if (!copied && !sourceMsaa)
 			m_exec.BlitToBackbuffer(m_bbRtv, m_swapW, m_swapH, colorSrv, gammaActive, false);
 	}
 	if (auto ovFn = m_overlayFn.load(std::memory_order_acquire); ovFn && (UiIsHudVisible() || UiIsMenuOpen())) {

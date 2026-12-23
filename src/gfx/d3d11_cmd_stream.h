@@ -598,6 +598,7 @@ public:
 	void BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH, ID3D11ShaderResourceView *srcSrv, bool applyGamma = false, bool pointSample = false, bool resolveMsaa = false);
 	// Resolves a multisampled colour target by light; falls back to the fixed-function resolve without shader access.
 	void ResolveColour(ID3D11Resource *src, UINT srcSubres, ID3D11Texture2D *dst, UINT dstSubres, ID3D11RenderTargetView *dstRtv);
+	bool CanResolveByLight() const { return !m_isVirtualGpu && !m_isAppleMetal && !(m_isLowEndIgpu && m_adapterHasOutputs); }
 	void BlitCursorOverlay(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
 	                       ID3D11ShaderResourceView *cursorSrv, int dstX, int dstY, UINT curW, UINT curH);
 	void GetGpuBreakdownMs(float outMs[5]) const;

@@ -495,6 +495,25 @@ void TestShaderCacheRestart(ID3D11Device *dev, const std::vector<DWORD> &bc)
 	load();
 	Check(mc::g_compiles == afterPrewarm, "First shader request recompiled after startup prewarm");
 	restart();
+	{
+		const uint32_t v18[] = { kShaderCacheMagic, 18u };
+		DiskShaderRecHdr rec{};
+		rec.hash = extra.hash;
+		rec.dxbcBytes = static_cast<uint32_t>(extra.dxbc.size());
+		std::ofstream previous(cache, std::ios::binary | std::ios::trunc);
+		previous.write(reinterpret_cast<const char *>(v18), sizeof(v18));
+		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
+		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
+		rec.hash += 1u;
+		rec.isPs = 1u;
+		rec.samplerMask = 1u;
+		previous.write(reinterpret_cast<const char *>(&rec), sizeof(rec));
+		previous.write(reinterpret_cast<const char *>(extra.dxbc.data()), extra.dxbc.size());
+		Check(previous.good(), "Write pre-sRGB vertex and pixel fixtures");
+	}
+	Check(TryLookupShaderCache(extra.hash, false, saved), "World mip update discarded the vertex shader cache");
+	Check(!TryLookupShaderCache(extra.hash + 1u, true, saved), "World mip update reused a stage-0 pixel shader without sRGB support");
+	restart();
 	mc::g_fixtureDir.clear();
 	SetEnvironmentVariableA("LOCALAPPDATA", oldSize ? old : nullptr);
 	DeleteFileA(cache.c_str());
