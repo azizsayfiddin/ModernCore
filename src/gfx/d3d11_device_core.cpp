@@ -889,6 +889,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	RecordLifecycle(LifecycleEvent::Reset, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	if ((m_pp.BackBufferWidth != oldW || m_pp.BackBufferHeight != oldH) && IsGta10US())
 		m_postFxRasterPending = true;
+	if (pPP) m_pp.BackBufferCount = pPP->BackBufferCount; // Only now: a failed Reset keeps the old buffers.
 	LogInfo("Device Reset completed (%ux%u)", m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return D3D_OK;
 }

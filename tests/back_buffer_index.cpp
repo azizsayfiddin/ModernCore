@@ -21,7 +21,17 @@ using namespace mc::gfx;
 using Device = ProxyD3D11Device9;
 struct Fixture {
 	friend void SetMain(Fixture, Device *, D11Surface9 *);
+	friend void Attach(Fixture, Device *, ID3D11Device *, FrameCmdBuffer *);
 };
+template<auto Presenter, auto Device11, auto Cmd>
+struct Gpu {
+	friend void Attach(Fixture, Device *dev, ID3D11Device *warp, FrameCmdBuffer *cmd)
+	{
+		(dev->*Presenter).*Device11 = warp;
+		dev->*Cmd = cmd;
+	}
+};
+template struct Gpu<&Device::m_presenter, &D3D11Presenter::m_dev, &Device::m_curCmd>;
 template<auto Main>
 struct Access {
 	friend void SetMain(Fixture, Device *dev, D11Surface9 *surf) { dev->*Main = surf; }
@@ -41,6 +51,45 @@ void Expect(Device *dev, UINT chain, UINT idx, IDirect3DSurface9 *want, const ch
 	const HRESULT hr = dev->GetBackBuffer(chain, idx, D3DBACKBUFFER_TYPE_MONO, &got);
 	Check(got == want && hr == (want ? D3D_OK : D3DERR_INVALIDCALL), msg);
 	if (got) got->Release();
+}
+
+UINT Buffers(Device *dev)
+{
+	UINT n = 0u;
+	IDirect3DSurface9 *surf = nullptr;
+	while (n < 8u && SUCCEEDED(dev->GetBackBuffer(0u, n, D3DBACKBUFFER_TYPE_MONO, &surf))) { surf->Release(); ++n; }
+	return n;
+}
+
+int TestReset()
+{
+	ID3D11Device *warp = nullptr;
+	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &warp, nullptr, nullptr))) return 2;
+	D3DPRESENT_PARAMETERS pp{};
+	pp.BackBufferWidth = pp.BackBufferHeight = 64u;
+	pp.BackBufferCount = 1u;
+	pp.Windowed = TRUE;
+	auto *dev = new Device(nullptr, nullptr, pp, 0, D3DDEVTYPE_HAL, 0);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	Attach(Fixture{}, dev, warp, cmd);
+	for (const UINT count : { 1u, 2u, 1u, 3u, 0u, 2u }) {
+		pp.BackBufferCount = count;
+		Check(SUCCEEDED(dev->ResetInternal(&pp)) && Buffers(dev) == (count ? count : 1u), "Reset changes the number of buffers");
+	}
+	D3DPRESENT_PARAMETERS bad = pp;
+	bad.BackBufferWidth = 1u << 30; // No device can create this.
+	bad.BackBufferCount = 3u;
+	Check(FAILED(dev->ResetInternal(&bad)), "an impossible Reset fails");
+	Check(dev->PresentParams().BackBufferCount == 2u && Buffers(dev) <= 2u, "and keeps the old number of buffers");
+	pp.BackBufferCount = 2u;
+	Check(SUCCEEDED(dev->ResetInternal(&pp)) && Buffers(dev) == 2u, "the next Reset works");
+	cmd->ReleaseRetained();
+	Attach(Fixture{}, dev, nullptr, nullptr);
+	delete cmd;
+	dev->Release();
+	warp->Release();
+	return 0;
 }
 }
 
@@ -62,5 +111,6 @@ int main()
 		SetMain(Fixture{}, dev, nullptr);
 		dev->Release();
 	}
+	if (const int err = TestReset()) return err;
 	return failures != 0;
 }
