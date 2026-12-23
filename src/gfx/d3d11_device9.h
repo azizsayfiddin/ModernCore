@@ -695,6 +695,7 @@ private:
 	uint32_t                  m_hwLightOwner[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 	std::vector<D3DLIGHT9>    m_lightStore;
 	std::vector<uint8_t>      m_lightStoreEn;
+	bool                      m_lightSpilled = false; // An enabled light may have lost its hardware slot.
 	void ResetLightStore();
 	void SetLightImpl(DWORD idx, const D3DLIGHT9 &light);
 	bool GetLightImpl(DWORD idx, D3DLIGHT9 &out) const;

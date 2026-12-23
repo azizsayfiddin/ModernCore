@@ -2,6 +2,7 @@
 #include "d3d11_state_block.h"
 #include "../core/sentinel.h"
 
+#include <algorithm>
 #include <intrin.h>
 #include <string.h>
 
@@ -383,6 +384,7 @@ void ProxyD3D11Device9::ResetLightStore()
 	for (uint32_t s = 0; s < 8u; ++s) m_hwLightOwner[s] = 0xFFFFFFFFu;
 	m_lightStore.clear();
 	m_lightStoreEn.clear();
+	m_lightSpilled = false;
 }
 
 void ProxyD3D11Device9::SetLightImpl(DWORD idx, const D3DLIGHT9 &light)
@@ -440,7 +442,7 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		else {
 			for (DWORD s = 0; s < 8u; ++s) { if (m_hwLightOwner[s] == 0xFFFFFFFFu) { hw = s; break; } }
 		}
-		if (hw >= 8u) hw = 7u;
+		if (hw >= 8u) { hw = 7u; m_lightSpilled = true; }
 		m_hwLightOwner[hw] = idx;
 		if (memcmp(&m_lights[hw], &m_lightStore[idx], sizeof(D3DLIGHT9)) != 0) {
 			m_lights[hw] = m_lightStore[idx];
@@ -452,6 +454,17 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		}
 	} else if (mapped < 8u) {
 		m_hwLightOwner[mapped] = 0xFFFFFFFFu;
+		// The game still counts a displaced light as on, so the freed slot goes back to it.
+		for (DWORD i = 0; m_lightSpilled && i < m_lightStoreEn.size(); ++i) {
+			if (!m_lightStoreEn[i] || std::find(m_hwLightOwner, m_hwLightOwner + 8, i) != m_hwLightOwner + 8) continue;
+			m_hwLightOwner[mapped] = i;
+			if (memcmp(&m_lights[mapped], &m_lightStore[i], sizeof(D3DLIGHT9)) != 0) {
+				m_lights[mapped] = m_lightStore[i];
+				Cmd().Emit(CmdOp::SetLight, CmdSetLight{ mapped, m_lights[mapped] });
+			}
+			return;
+		}
+		m_lightSpilled = false;
 		if (m_lightEn[mapped]) {
 			m_lightEn[mapped] = false;
 			Cmd().Emit(CmdOp::LightEnable, CmdSetU32{ mapped, 0u });
