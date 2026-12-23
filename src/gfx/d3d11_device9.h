@@ -325,6 +325,7 @@ public:
 		bool     alphaTest;
 		bool     alphaFuncActive;
 		bool     alphaFuncUnsupported;
+		bool     alphaFuncLess;
 		bool     alphaBlend;
 		bool     zEnable;
 		bool     zWrite;
@@ -411,6 +412,8 @@ public:
 	}
 	bool                 HasCustomShadersBound() const { return m_vs != nullptr || m_ps != nullptr; }
 	bool                 HasCustomPixelShaderBound() const { return m_ps != nullptr; }
+	const void          *BoundVertexShader() const { return static_cast<const IDirect3DVertexShader9 *>(m_vs); }
+	const void          *BoundPixelShader() const { return static_cast<const IDirect3DPixelShader9 *>(m_ps); }
 	uint32_t             CustomShaderBindSeq() const { return m_custShaderBindSeq; }
 	bool                 IsRenderingToMainTarget() const { return m_curRT != nullptr && m_curRT == m_mainColor; }
 	DWORD                AmbientColor() const { return m_rs[D3DRS_AMBIENT]; }

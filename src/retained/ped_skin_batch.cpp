@@ -491,7 +491,8 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		reinterpret_cast<void(__cdecl *)()>(gta::kRwD3D9RenderStateFlush)();
 	}
 	const auto &rs = dev->SnapshotRetainedRenderStates();
-	if (!rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || rs.alphaFuncUnsupported) {
+	const bool softPass = IsSkinSoftPass(rs.alphaFuncLess, rs.zWrite);
+	if (!rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
 		if (trace) ++trace->poseFallback;
 		m_snapMats.resize(srcMatOff);
 		return false;
@@ -620,11 +621,10 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		sd.sunDir[1]      = sunDir[1];
 		sd.sunDir[2]      = sunDir[2];
 		const bool isTranslucent = texHasAlpha || VertAlphaBlends(cs.hasVertexAlpha, hasPrelit) || (mCol.a < 255u);
-		const bool rwAlphaTest   = isTranslucent && rs.alphaFuncActive;
 		uint32_t flags = 0;
 		if (pTex) flags |= 1u;
 		if (cg->hasNormals && (geomFlags & rw::kRpGeomLight)) flags |= 4u;
-		if (rwAlphaTest) flags |= 8u;
+		flags |= SkinAlphaTestFlags(isTranslucent, rs.alphaFuncActive, softPass);
 		if (rs.fogEnable) flags |= 16u;
 		if (hasPrelit) flags |= 32u;
 		sd.flags      = flags;

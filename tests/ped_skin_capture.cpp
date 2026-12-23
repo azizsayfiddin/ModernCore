@@ -96,6 +96,30 @@ int main()
 		CHECK(AreSkinPipelineCallbacksStock(nullptr));
 	}
 
+	// 6. Shaders left bound by the previous RW draw do not push the ped to the native path; foreign ones do.
+	{
+		int vs = 0, ps = 0, other = 0;
+		const uintptr_t v = reinterpret_cast<uintptr_t>(&vs), p = reinterpret_cast<uintptr_t>(&ps);
+		CHECK(AreBoundShadersRwLeftovers(nullptr, nullptr, 0u, 0u));
+		CHECK(AreBoundShadersRwLeftovers(nullptr, nullptr, v, p));
+		CHECK(AreBoundShadersRwLeftovers(&vs, &ps, v, p));
+		CHECK(AreBoundShadersRwLeftovers(&vs, nullptr, v, 0u));
+		CHECK(!AreBoundShadersRwLeftovers(&vs, &other, v, p));
+		CHECK(!AreBoundShadersRwLeftovers(&other, &ps, v, p));
+		CHECK(!AreBoundShadersRwLeftovers(nullptr, &ps, 0u, 0u));                   // set past the RW cache
+		CHECK(!AreBoundShadersRwLeftovers(&vs, &ps, 0xFFFFFFFFu, 0xFFFFFFFFu));      // cache invalidated
+	}
+
+	// 7. The second SkyGFX ped pass (ALPHAFUNC LESS, ZWrite off) is captured with the inverted alpha test.
+	CHECK(IsSkinSoftPass(true, false));
+	CHECK(!IsSkinSoftPass(true, true));
+	CHECK(!IsSkinSoftPass(false, false));
+	CHECK(SkinAlphaTestFlags(true, true, false) == 8u);
+	CHECK(SkinAlphaTestFlags(true, true, true) == 524288u);
+	CHECK(SkinAlphaTestFlags(false, true, true) == 0u);
+	CHECK(SkinAlphaTestFlags(false, true, false) == 0u);
+	CHECK(SkinAlphaTestFlags(true, false, false) == 0u);
+
 	if (g_fails == 0) printf("[PASS] ped_skin_capture\n");
 	return g_fails ? 1 : 0;
 }

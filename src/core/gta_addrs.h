@@ -176,6 +176,8 @@ constexpr uintptr_t kRwD3D9DirtyTssCount       = 0x00C9A5F0u;
 constexpr uintptr_t kRwD3D9GetRasterStage      = 0x007FDE50u; // _rwD3D9RWGetRasterStage(RwUInt32 stage)
 constexpr uintptr_t kRwD3D9LastFvf             = 0x008E2440u; // LastFVF cache (0xFFFFFFFF = invalidated)
 constexpr uintptr_t kRwD3D9LastVertexDecl      = 0x008E2444u; // LastVertexDeclaration cache (0xFFFFFFFF = invalidated)
+constexpr uintptr_t kRwD3D9LastVertexShader    = 0x008E2448u; // LastVertexShader cache (RwD3D9SetVertexShader 0x007F9FB0)
+constexpr uintptr_t kRwD3D9LastPixelShader     = 0x008E244Cu; // LastPixelShader cache (RwD3D9SetPixelShader 0x007F9FF0)
 constexpr uintptr_t kRwD3D9RasterExtOffset     = 0x00B4E9E0u;
 constexpr uintptr_t kRwD3D9Device              = 0x00C97C28u;
 constexpr uintptr_t kRwD3D9GetVertexShader     = 0x0075EED0u; // cached lookup by key, builds and assembles on a miss

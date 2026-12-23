@@ -760,9 +760,16 @@ void *__cdecl hkRpClumpRender(void *clump)
 bool TryCaptureSkinnedSeh(void *self, rw::RpAtomic *atomic)
 {
 	if (!g_dev || !g_skinBatch || !ShouldCaptureSkinnedPed(g_cfg.retainedDynamic, SentinelLevel()) || !atomic ||
-	    !g_dev->IsRenderingToMainTarget() || g_dev->HasCustomShadersBound())
+	    !g_dev->IsRenderingToMainTarget())
 		return false;
 	__try {
+		// A ped sent to the native path moves by its root frame, which jumps ~0.9 m when a vehicle or climb
+		// animation starts or ends while the bones stay put: one tick of ghost body next to the real one.
+		if (g_dev->HasCustomShadersBound() &&
+		    !AreBoundShadersRwLeftovers(g_dev->BoundVertexShader(), g_dev->BoundPixelShader(),
+		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastVertexShader),
+		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader)))
+			return false;
 		if (self) {
 			const auto *privData = *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(self) + 0x14);
 			if (!AreSkinPipelineCallbacksStock(privData)) return false;
