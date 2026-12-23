@@ -31,6 +31,30 @@ wchar_t g_logPathW[MAX_PATH]   = {};
 wchar_t g_prevLogPathW[MAX_PATH] = {};
 std::atomic<uint32_t> g_maxFpsAtomic{ 0u };
 
+// [SimThread] Settings switched by /mc ab. The INI keeps the value from before the comparison.
+struct SessionSetting {
+	bool Config::*field;
+	bool saved, current;
+};
+SessionSetting g_sessionSettings[8]{};
+uint32_t g_sessionSettingCount = 0;
+
+Config PersistentConfig()
+{
+	Config cfg = g_cfg;
+	for (uint32_t i = 0; i < g_sessionSettingCount;) {
+		const SessionSetting s = g_sessionSettings[i];
+		if (g_cfg.*s.field == s.current) {
+			cfg.*s.field = s.saved;
+			++i;
+		} else {
+			// The user has changed it from the menu or with another command since then.
+			g_sessionSettings[i] = g_sessionSettings[--g_sessionSettingCount];
+		}
+	}
+	return cfg;
+}
+
 uint32_t DetectDefaultSimHz()
 {
 	// Fixed 100 Hz simulation default (ideal GTA:SA physics & +C) paired with True-3D GPU Reprojection.
@@ -58,6 +82,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 	static const uint8_t kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };
 	char buf[8192]{};
 	int n = 0;
+	const Config ini = PersistentConfig();
 	if (g_cfg.language != 0u) {
 		n = _snprintf_s(
 			buf, sizeof(buf), _TRUNCATE,
@@ -175,18 +200,18 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			ini.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			ini.retainedStatic ? 1u : 0u,
+			ini.retainedDynamic ? 1u : 0u,
+			ini.retainedIm3D ? 1u : 0u,
+			ini.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			ini.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			ini.cameraInterp ? 1u : 0u,
+			ini.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -320,18 +345,18 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.asyncPresent ? 1u : 0u,
 			g_cfg.borderless ? 1u : 0u,
 			g_cfg.exclusiveFullscreen ? 1u : 0u,
-			g_cfg.fontAtlas ? 1u : 0u,
+			ini.fontAtlas ? 1u : 0u,
 			g_cfg.d3dxGpuCopy ? 1u : 0u,
-			g_cfg.retainedStatic ? 1u : 0u,
-			g_cfg.retainedDynamic ? 1u : 0u,
-			g_cfg.retainedIm3D ? 1u : 0u,
-			g_cfg.hiZCulling ? 1u : 0u,
+			ini.retainedStatic ? 1u : 0u,
+			ini.retainedDynamic ? 1u : 0u,
+			ini.retainedIm3D ? 1u : 0u,
+			ini.hiZCulling ? 1u : 0u,
 			g_cfg.ambientOcclusion,
 			g_cfg.shaderFog ? 1u : 0u,
-			g_cfg.decoupledTick ? 1u : 0u,
+			ini.decoupledTick ? 1u : 0u,
 			g_cfg.rawInput1000Hz ? 1u : 0u,
-			g_cfg.cameraInterp ? 1u : 0u,
-			g_cfg.worldTextGpu ? 1u : 0u,
+			ini.cameraInterp ? 1u : 0u,
+			ini.worldTextGpu ? 1u : 0u,
 			g_cfg.refPoolFix ? 1u : 0u,
 			g_cfg.staticShadowCache ? 1u : 0u,
 			g_cfg.occlusionOff ? 1u : 0u,
@@ -483,8 +508,33 @@ bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, u
 	return true;
 }
 
+void SetForSession(bool Config::*field, bool value)
+{
+	uint32_t i = 0;
+	while (i < g_sessionSettingCount && g_sessionSettings[i].field != field) ++i;
+	if (i == _countof(g_sessionSettings)) return;
+	if (i == g_sessionSettingCount) {
+		g_sessionSettings[i] = { field, g_cfg.*field, value };
+		++g_sessionSettingCount;
+	} else if (g_cfg.*field != g_sessionSettings[i].current) {
+		g_sessionSettings[i].saved = g_cfg.*field;
+	}
+	g_sessionSettings[i].current = value;
+	g_cfg.*field = value;
+}
+
+void KeepSessionSetting(bool Config::*field)
+{
+	for (uint32_t i = 0; i < g_sessionSettingCount; ++i)
+		if (g_sessionSettings[i].field == field) {
+			g_sessionSettings[i] = g_sessionSettings[--g_sessionSettingCount];
+			return;
+		}
+}
+
 void LoadConfig()
 {
+	g_sessionSettingCount = 0;
 	const bool useW = (g_iniPathW[0] != L'\0');
 	auto readIniInt = [&](const wchar_t *kW, const char *kA, int def) -> int {
 		return useW
@@ -662,6 +712,7 @@ void SaveConfig()
 
 void ResetConfigDefaults()
 {
+	g_sessionSettingCount = 0;
 	Config defaults{};
 	defaults.simHz = DetectDefaultSimHz();
 	ApplyConfigDefaults(g_cfg, defaults);
