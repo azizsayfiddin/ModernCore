@@ -33,6 +33,33 @@ struct Access {
 };
 template struct Access<&Device::m_presenter, &D3D11Presenter::m_dev, &Device::m_curCmd>;
 
+// The real D3D9 object reports more streams than the proxy draws from.
+struct Parent final : IDirect3D9 {
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **out) override { *out = nullptr; return E_NOINTERFACE; }
+	ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+	ULONG STDMETHODCALLTYPE Release() override { return 1; }
+	HRESULT STDMETHODCALLTYPE RegisterSoftwareDevice(void *) override { return E_NOTIMPL; }
+	UINT STDMETHODCALLTYPE GetAdapterCount() override { return 1; }
+	HRESULT STDMETHODCALLTYPE GetAdapterIdentifier(UINT, DWORD, D3DADAPTER_IDENTIFIER9 *) override { return E_NOTIMPL; }
+	UINT STDMETHODCALLTYPE GetAdapterModeCount(UINT, D3DFORMAT) override { return 0; }
+	HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT, D3DFORMAT, UINT, D3DDISPLAYMODE *) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT, D3DDISPLAYMODE *) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceType(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, BOOL) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT, D3DDEVTYPE, D3DFORMAT, DWORD, D3DRESOURCETYPE, D3DFORMAT) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT, D3DDEVTYPE, D3DFORMAT, BOOL, D3DMULTISAMPLE_TYPE, DWORD *) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT, D3DFORMAT) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT) override { return E_NOTIMPL; }
+	HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT, D3DDEVTYPE, D3DCAPS9 *caps) override
+	{
+		*caps = {};
+		caps->MaxStreams = 16;
+		caps->MaxPointSize = 8192.0f;
+		return D3D_OK;
+	}
+	HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT) override { return nullptr; }
+	HRESULT STDMETHODCALLTYPE CreateDevice(UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **) override { return E_NOTIMPL; }
+};
+
 int g_failures = 0;
 void Check(bool ok, const char *msg)
 {
@@ -65,6 +92,15 @@ int main()
 	Check(dev->SetStreamSource(16, nullptr, 0, 0) == D3DERR_INVALIDCALL, "also without a buffer");
 	dev->SetStreamSource(3, nullptr, 0, 0);
 	vb->Release();
+
+	Parent parent;
+	auto *child = new Device(&parent, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	caps = {};
+	Check(SUCCEEDED(child->GetDeviceCaps(&caps)) && caps.MaxPointSize == 8192.0f, "caps come from the real device");
+	Check(caps.MaxStreams == 4u, "but report only the streams SetStreamSource accepts");
+	Check(SUCCEEDED(child->SetStreamSource(caps.MaxStreams - 1u, nullptr, 0, 0)) &&
+	      child->SetStreamSource(caps.MaxStreams, nullptr, 0, 0) == D3DERR_INVALIDCALL, "both sides of that limit agree");
+	child->Release();
 
 	cmd->ReleaseRetained();
 	Attach(Fixture{}, *dev, nullptr, nullptr);
