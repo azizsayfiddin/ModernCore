@@ -912,8 +912,13 @@ HRESULT D11Surface9::ColorFillCpu(const RECT *rect, D3DCOLOR color)
 	const HRESULT hr = LockRect(&lr, &r, 0);
 	if (FAILED(hr)) return hr;
 	const size_t bpp = GetFormatInfo(fmt, false).bytesPerPixel;
-	const size_t rowBytes = static_cast<size_t>(r.right - r.left) * bpp;
 	auto *first = static_cast<uint8_t *>(lr.pBits);
+	const auto width = static_cast<size_t>(r.right - r.left);
+	if (!first || bpp == 0u || bpp > sizeof(pixel) || lr.Pitch <= 0 || width > static_cast<size_t>(lr.Pitch) / bpp) {
+		UnlockRect();
+		return D3DERR_INVALIDCALL;
+	}
+	const size_t rowBytes = width * bpp;
 	for (size_t x = 0; x < rowBytes; x += bpp) memcpy(first + x, pixel, bpp);
 	for (LONG y = 1; y < r.bottom - r.top; ++y)
 		memcpy(first + static_cast<size_t>(y) * lr.Pitch, first, rowBytes);
