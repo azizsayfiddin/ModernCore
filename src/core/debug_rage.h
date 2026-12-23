@@ -45,6 +45,15 @@ public:
 		e.data = {us(dt), us(exec), us(present), us(d.gpuPaceMs), us(gpu), bytes, replay, d.focused};
 	}
 
+	void SubmitReadback(uint64_t frame, uint32_t seq, uint32_t width, uint32_t height, bool ok,
+	                     const ReadbackPhaseTicks &phases)
+	{
+		auto &e = Next('R', frame);
+		e.data = {seq, width, height, ok};
+		for (unsigned i = 0; i < phases.ticks.size(); ++i)
+			e.data[i + 4] = ReadbackPhaseTicks::ToUs(phases.ticks[i], m_scale);
+	}
+
 	void Exec(const DebugExecSnapshot &s)
 	{
 		auto &e = Next('E', s.frameSeq);
@@ -109,7 +118,7 @@ public:
 			};
 			static_assert(1 + 21 + 12 * 27 + 1 <= sizeof(line));
 			add(i + 1); add(e.elapsed); add(e.id);
-			const int n = e.kind == 'E' ? 22 : 8;
+			const int n = e.kind == 'E' ? 22 : e.kind == 'R' ? (4 + ReadbackPhaseTicks::Count) : 8;
 			for (int k = 0; k < n; ++k) add(e.data[k]);
 			if (e.kind == 'E') { add(e.alpha); add(e.yaw); add(e.pose); }
 			*p++ = '\n';

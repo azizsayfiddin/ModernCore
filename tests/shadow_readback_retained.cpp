@@ -15,6 +15,7 @@
 #pragma comment(lib, "winhttp.lib")
 #include <cstdio>
 #include <wrl/client.h>
+#include "core/debug_session.h"
 #include "gfx/d3d11_device9.h"
 
 using namespace mc::gfx;
@@ -124,5 +125,18 @@ int main()
 	ComPtr<ProxyD3D11Device9> dev;
 	dev.Attach(new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0));
 	if (!Start(Setup{}, *dev.Get())) return 2;
-	return (Burst(*dev.Get()) && UploadAfterSyncReadback(*dev.Get())) ? 0 : 1;
+	const auto frame = dev->CurrentFrameId();
+	if (!Burst(*dev.Get()) || dev->DebugReadbacks(frame, 1.0).submitTimed != 0u) return 1;
+	mc::g_debugSessionActive.store(true);
+	mc::g_rageReadbackCaptureId.store(1);
+	const bool burst = Burst(*dev.Get());
+	mc::g_rageReadbackCaptureId.store(0);
+	mc::g_debugSessionActive.store(false);
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	const auto measured = dev->DebugReadbacks(frame, 1000.0 / freq.QuadPart);
+	std::printf("Rage readback phases covered %u of %u submits (four before recording)\n",
+	            measured.submitTimed, measured.surfaces.submit);
+	return burst && measured.submitTimed == 4u && measured.surfaces.submit == 8u &&
+	       UploadAfterSyncReadback(*dev.Get()) ? 0 : 1;
 }

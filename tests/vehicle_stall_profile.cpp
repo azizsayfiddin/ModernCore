@@ -79,6 +79,11 @@ static bool CheckSurfaceTiming()
 int main()
 {
 	using namespace mc;
+	const ReadbackTimes stamps{130, 150, 210, {110, 115, 120, 125, 140}};
+	const auto phases = stamps.SplitSubmit(100, 220);
+	const std::array<int64_t, ReadbackPhaseTicks::Count> expected{10, 5, 5, 5, 15, 10, 60, 10};
+	if (!phases.valid || phases.ticks != expected || stamps.SplitSubmit(100, 200).valid ||
+	    ReadbackTimes{}.SplitSubmit(100, 220).valid) return 14;
 	DebugSessionExtraReset(false);
 	g_debugSessionActive.store(true);
 	DebugSimCpuSample frame{};

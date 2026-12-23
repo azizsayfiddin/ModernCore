@@ -1,15 +1,45 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include <array>
 #include <stdint.h>
 
 namespace mc {
+
+struct ReadbackPhaseTicks {
+	enum Part { Enqueue, Queue, PreExec, Exec, Prepare, Copy, Map, Finish, Count };
+	std::array<int64_t, Count> ticks{};
+	bool valid = false;
+
+	static uint32_t ToUs(int64_t ticks, double usPerTick)
+	{
+		const double us = ticks * usPerTick;
+		return us >= UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(us);
+	}
+};
+
+struct ReadbackSubmitStamps {
+	int64_t queued = 0, renderStart = 0, execStart = 0, execEnd = 0, copyStart = 0;
+};
 
 // [RenderThread] Returned with the pixels when the synchronous readback finishes.
 struct ReadbackTimes {
 	int64_t beforeCopy = 0;
 	int64_t mapBegin = 0;
 	int64_t mapEnd = 0;
+	ReadbackSubmitStamps submit{};
+
+	ReadbackPhaseTicks SplitSubmit(int64_t start, int64_t finish) const
+	{
+		const auto &s = submit;
+		if (start <= 0 || s.queued < start || s.renderStart < s.queued || s.execStart < s.renderStart ||
+		    s.execEnd < s.execStart || s.copyStart < s.execEnd || mapBegin < s.copyStart ||
+		    mapEnd < mapBegin || finish < mapEnd)
+			return {};
+		return {{s.queued - start, s.renderStart - s.queued, s.execStart - s.renderStart,
+		         s.execEnd - s.execStart, s.copyStart - s.execEnd, mapBegin - s.copyStart,
+		         mapEnd - mapBegin, finish - mapEnd}, true};
+	}
 };
 
 enum class ReadbackKind : uint8_t { Surface, Vertex, Index };
@@ -28,6 +58,8 @@ struct ReadbackProfile {
 	uint32_t vertex = 0, index = 0, failed = 0, untimedMap = 0;
 	SurfaceReads surfaces{};
 	float peakSurfaceMs = 0;
+	uint32_t submitTimed = 0;
+	std::array<uint32_t, ReadbackPhaseTicks::Count> submitUs{};
 };
 
 struct FrameReadbacks {
@@ -38,10 +70,13 @@ struct FrameReadbacks {
 
 	SurfaceReads surfaces{};
 	int64_t peakSurface = 0;
+	uint32_t submitTimed = 0;
+	std::array<int64_t, ReadbackPhaseTicks::Count> submitTicks{};
 
 	void Record(uint64_t id, int64_t start, int64_t finish, const ReadbackTimes &t,
 	            ReadbackKind kind = ReadbackKind::Surface, bool ok = true,
-	            SurfaceReadPath path = SurfaceReadPath::Unknown, uint32_t width = 0, uint32_t height = 0)
+	            SurfaceReadPath path = SurfaceReadPath::Unknown, uint32_t width = 0, uint32_t height = 0,
+	            const ReadbackPhaseTicks &phases = {})
 	{
 		if (finish < start) return;
 		if (frame != id) {
@@ -72,14 +107,24 @@ struct FrameReadbacks {
 			beforeCopy += t.beforeCopy - start;
 			map += t.mapEnd - t.mapBegin;
 		} else ++untimedMap;
+		if (phases.valid) {
+			++submitTimed;
+			for (unsigned i = 0; i < submitTicks.size(); ++i)
+				submitTicks[i] += phases.ticks[i];
+		}
 	}
 
 	ReadbackProfile Sample(uint64_t id, double msPerTick) const
 	{
 		if (frame != id) return {};
-		return {count, static_cast<float>(total * msPerTick), static_cast<float>(beforeCopy * msPerTick),
-		        static_cast<float>(map * msPerTick), static_cast<float>(worst * msPerTick),
-		        vertex, index, failed, untimedMap, surfaces, static_cast<float>(peakSurface * msPerTick)};
+		ReadbackProfile profile{count, static_cast<float>(total * msPerTick), static_cast<float>(beforeCopy * msPerTick),
+		                        static_cast<float>(map * msPerTick), static_cast<float>(worst * msPerTick),
+		                        vertex, index, failed, untimedMap, surfaces, static_cast<float>(peakSurface * msPerTick),
+		                        submitTimed};
+		if (submitTimed)
+			for (unsigned i = 0; i < submitTicks.size(); ++i)
+				profile.submitUs[i] = ReadbackPhaseTicks::ToUs(submitTicks[i], msPerTick * 1000.0);
+		return profile;
 	}
 };
 

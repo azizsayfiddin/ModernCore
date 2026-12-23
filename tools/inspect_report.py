@@ -232,6 +232,10 @@ def diagnostics(report):
                        "acceptedAgeMs frameLo31 replay")
     result["incidents"] = [numbers(line, incident_fields)
                            for line in re.findall(r"^\[MC_INCIDENT (.*)\]$", report, re.M)[:10]]
+    readback_phases = re.findall(r"^\[MC_READBACK_PHASES (.*)\]$", report, re.M)[:10]
+    if readback_phases:
+        fields = "frame seq calls enqueueUs queueUs preExecUs execUs prepareUs copyUs mapUs finishUs"
+        result["readback_phases"] = [numbers(line, fields) for line in readback_phases]
     details = {(int(f), int(seq)): numbers(line, "mode vehicleStepCm prevCm prevTickMs cutVeh cutCam rbCount rbMs "
                 "rbBeforeCopyMs rbMapMs rbWorstMs sceneSamples sameStack")
                for f, seq, line in re.findall(r"^  f=(\d{1,20}) seq=(\d{1,10}) (.*)$", report, re.M)[:10]}
@@ -326,6 +330,7 @@ def trace_summary(report, at=None):
 RAGE_COLUMNS = {
     "S": "frame dt_us pace_us present_us target_hz create_us upload_us readbacks fonts".split(),
     "P": "frame dt_us exec_us present_us gpu_pace_us gpu_estimate_us bytes replay focused".split(),
+    "R": ("frame seq width height ok enqueue_us queue_us pre_exec_us exec_us prepare_us copy_us map_us finish_us").split(),
     "E": ("seq flags width height draws hud_spans skin_submitted skin_culled skin_rejected cf_mode observed "
           "live pose slots_applied reasons age_us step_dt_us step_mm reversed radar empty_clip hiz_mask cpu_cut "
           "alpha_milli yaw_mrad pose_milli").split(),
@@ -346,7 +351,7 @@ def rage_summary(prefix, report, at):
     _, header, data = body.rpartition("[MC_RAGE_V1 times=us]\n")
     # A server report can begin in the middle of a row. Recover only a verified contiguous suffix.
     lines = (data if header else body).splitlines()
-    counts = dict(S=0, P=0, E=0)
+    counts = dict.fromkeys(RAGE_COLUMNS, 0)
     target = at * 1e6 if at is not None else None
     selected, peak, previous_time = [], None, None
     for line in reversed(lines):

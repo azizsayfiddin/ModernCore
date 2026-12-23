@@ -1271,6 +1271,8 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	LARGE_INTEGER start{};
 	ReadbackTimes stamps{};
 	auto *times = GetCurrentThreadId() == m_simThreadId && QueryPerformanceCounter(&start) ? &stamps : nullptr;
+	const uint32_t rageId = times && dbgAct ? g_rageReadbackCaptureId.load(std::memory_order_acquire) : 0u;
+	uint32_t submittedSeq = 0;
 	bool ok = false;
 	SurfaceReadPath path = SurfaceReadPath::Direct;
 	if (UsePresentedColor(frontBuffer, isMain, curFrameWritten || m_mainColorDirtyThisFrame || m_emittedRetainedThisFrame,
@@ -1303,7 +1305,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 					rctx.tex = source;
 				}
 			}
-			const uint64_t submittedSeq = m_curCmd ? m_curCmd->FrameSeq() : 0u;
+			submittedSeq = m_curCmd->FrameSeq();
 			SyncHeldDeviceRefs();
 			m_presenter.BeginSubmitSlotWithSync(
 				m_curSlot, m_mainColor ? m_mainColor->Rtv() : nullptr, &m_deferQueue,
@@ -1315,7 +1317,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 					// If staging failed, preserve GetRenderTargetData for a later lock or GPU consumer.
 					if (c->shadow && !c->ok && dctx && !c->pres->IsDeviceRemoved())
 						dctx->CopySubresourceRegion(c->shadow, 0, 0, 0, 0, c->tex, c->subres, nullptr);
-				}, &rctx);
+				}, &rctx, rageId != 0u);
 			m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
 			EmitTargets();
 			ReplayAllStateToCmd();
@@ -1339,8 +1341,12 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	}
 
 	LARGE_INTEGER finish{};
-	if (times && QueryPerformanceCounter(&finish))
-		m_dbgReads.Record(CurrentFrameId(), start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h);
+	if (times && QueryPerformanceCounter(&finish)) {
+		const auto frame = CurrentFrameId();
+		const auto phases = rageId ? stamps.SplitSubmit(start.QuadPart, finish.QuadPart) : ReadbackPhaseTicks{};
+		m_dbgReads.Record(frame, start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h, phases);
+		if (phases.valid) DebugSessionRecordReadbackPhases(rageId, frame, submittedSeq, w, h, ok, phases);
+	}
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
 		                 pixels, out.CpuPitch(), w, h);

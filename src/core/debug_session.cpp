@@ -703,6 +703,7 @@ void FinalizeAndUploadSession()
 	AcquireSRWLockExclusive(&g_lock);
 	const bool active = g_debugSessionActive.exchange(false, std::memory_order_acq_rel);
 	g_debugCaptureId.store(0, std::memory_order_release);
+	g_rageReadbackCaptureId.store(0, std::memory_order_release);
 	g_manualTrace.store(false, std::memory_order_relaxed);
 	if (active) RequestCpuProfilerStop();
 	if (!fa || !active) {
@@ -821,6 +822,7 @@ void DebugSessionStart(uint32_t seconds, const char *noteAnsi, bool silent, bool
 	static uint32_t nextCaptureId = 0; // [SimThread] zero belongs to samples outside sessions
 	if (++nextCaptureId == 0) ++nextCaptureId;
 	g_debugCaptureId.store(nextCaptureId, std::memory_order_release);
+	g_rageReadbackCaptureId.store(raw ? nextCaptureId : 0u, std::memory_order_release);
 	g_debugSessionActive.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&g_lock);
 
@@ -986,6 +988,16 @@ void DebugSessionRecordGpu(uint32_t captureId, uint32_t seq, const double *ms, b
 	AcquireSRWLockExclusive(&g_lock);
 	if (IsDebugSessionActive() && captureId == g_debugCaptureId.load(std::memory_order_acquire))
 		g_sess.gpuSpans.Record(seq, ms, saturated);
+	ReleaseSRWLockExclusive(&g_lock);
+}
+
+void DebugSessionRecordReadbackPhases(uint32_t captureId, uint64_t frame, uint32_t seq,
+                                      uint32_t width, uint32_t height, bool ok, const ReadbackPhaseTicks &phases)
+{
+	if (!captureId || !phases.valid) return;
+	AcquireSRWLockExclusive(&g_lock);
+	if (captureId == g_rageReadbackCaptureId.load(std::memory_order_relaxed) && g_sess.rage.Enabled())
+		g_sess.rage.SubmitReadback(frame, seq, width, height, ok, phases);
 	ReleaseSRWLockExclusive(&g_lock);
 }
 

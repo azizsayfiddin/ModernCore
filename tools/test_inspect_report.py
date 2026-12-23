@@ -112,6 +112,23 @@ class InspectTests(unittest.TestCase):
         self.assertNotIn("sensitive", str(report.summarize(broken, at=0.08)))
         self.assertNotIn("rage", report.summarize(data + "ModernCore y Forensic Debug Session (3s)\n"))
 
+    def test_submit_readback_phases_survive_truncated_rage_rows(self):
+        data = ("[MC_RAGE_V1 times=us]\nS,1,10000,11,50000,0,0,60,0,0,1,0\n"
+                "R,2,55000,11,19,512,512,1,45,300,120,2400,170,20,600,100\n"
+                "P,3,56500,11,4000,2300,710,190,850,1300,1,1\n[/MC_RAGE_V1]\n"
+                "ModernCore x Forensic Debug Session (20s)\n"
+                "[MC_CAPTURE version=2 mode=rage elapsedMs=20000 targetMs=20000]\n"
+                "[MC_RAGE_INDEX total=3 kept=3 omitted=0]\n"
+                "[MC_READBACK_PHASES frame=11 seq=20 calls=1 enqueueUs=45 queueUs=300 preExecUs=120 "
+                "execUs=2400 prepareUs=170 copyUs=20 mapUs=600 finishUs=100]\n")
+        parsed = report.summarize(data, at=0.055)
+        self.assertEqual(parsed["rage"]["status"], "ok")
+        row = parsed["rage"]["events"][1]
+        self.assertEqual((row["seq"], row["queue_us"], row["exec_us"], row["prepare_us"]), (19, 300, 2400, 170))
+        tail = report.summarize(data[data.index("P,3"):])
+        self.assertEqual(tail["diagnostics"]["readback_phases"][0]["execUs"], 2400)
+        self.assertEqual(tail["rage"]["available"], 1)
+
     def test_drive(self):
         text = ("[MC_TRACE_V1 total=3 kept=3 omitted=0 unmatchedExec=0]\n"
                 "elapsed_us,frame,seq,work_us,game_us,scene_us,scene_valid,slot_us,readback_us,target_hz,"

@@ -89,6 +89,15 @@ struct DebugBreakdown {
 		          s.readbacks.index, s.readbacks.failed, s.skinned, s.skin.bones, s.skin.empty, s.pass, s.targetHz,
 		          p.renderAge, p.attemptAge, p.acceptedAge, p.acceptedFrame, p.replay);
 		out += line;
+		if (!s.readbacks.submitTimed) return;
+		using Phase = ReadbackPhaseTicks;
+		const auto &us = s.readbacks.submitUs;
+		sprintf_s(line, "[MC_READBACK_PHASES frame=%llu seq=%u calls=%u enqueueUs=%u queueUs=%u preExecUs=%u "
+		          "execUs=%u prepareUs=%u copyUs=%u mapUs=%u finishUs=%u]\n",
+		          static_cast<unsigned long long>(s.frameId), s.frameSeq, s.readbacks.submitTimed,
+		          us[Phase::Enqueue], us[Phase::Queue], us[Phase::PreExec], us[Phase::Exec],
+		          us[Phase::Prepare], us[Phase::Copy], us[Phase::Map], us[Phase::Finish]);
+		out += line;
 	}
 
 	void Append(std::string &out, bool manual) const

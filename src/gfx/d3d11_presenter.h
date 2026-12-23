@@ -83,7 +83,7 @@ public:
 	bool            CanSubmitSync() const { return m_thread && !m_inSyncWait; }
 	void            BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *mainRtv,
 	                                        DeferredReleaseQueue *releaseQueue, uint64_t frameId,
-	                                        bool preserveReplay, SyncTaskFn fn, void *user);
+	                                        bool preserveReplay, SyncTaskFn fn, void *user, bool traceReadback = false);
 	void            WaitSyncDone();
 	void            ResizeSwapChain(UINT width, UINT height, bool force = false);
 	void            SetGameResolution(UINT width, UINT height) { m_gameW.store(width, std::memory_order_relaxed); m_gameH.store(height, std::memory_order_relaxed); }
@@ -164,6 +164,7 @@ private:
 		bool                      allowReplay    = true;
 		bool                      preserveReplay = false;
 		HANDLE                    executed       = nullptr;
+		int64_t                   readbackQueued = 0;
 	};
 
 	static DWORD WINAPI ThreadEntry(LPVOID param);
@@ -208,6 +209,7 @@ private:
 	ID3D11Texture2D        *m_bbTex = nullptr;
 	ID3D11RenderTargetView *m_bbRtv = nullptr;
 	D3D11Executor           m_exec;           // [RenderThread]
+	ReadbackSubmitStamps    m_readbackSubmit{}; // [RenderThread] From the readback's slot until its sync callback.
 
 	UINT                    m_swapW = 0;
 	UINT                    m_swapH = 0;

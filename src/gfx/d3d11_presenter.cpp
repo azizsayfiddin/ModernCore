@@ -29,6 +29,13 @@ constexpr uint64_t kStallLimitMs  = 2500ull;
 using CreateWaitableTimerExWFn    = HANDLE(WINAPI *)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
 constexpr DWORD kHiResTimerFlag   = 0x00000002u;
 
+int64_t ReadbackQpc()
+{
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	return now.QuadPart;
+}
+
 } // namespace
 
 bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
@@ -532,7 +539,7 @@ void D3D11Presenter::RunSyncOnRenderThread(SyncTaskFn fn, void *user, bool prese
 
 void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *mainRtv,
                                              DeferredReleaseQueue *releaseQueue, uint64_t frameId,
-                                             bool preserveReplay, SyncTaskFn fn, void *user)
+                                             bool preserveReplay, SyncTaskFn fn, void *user, bool traceReadback)
 {
 	if (!fn || !CanSubmitSync())
 		return;
@@ -546,6 +553,7 @@ void D3D11Presenter::BeginSubmitSlotWithSync(int slot, ID3D11RenderTargetView *m
 		m_slotFree[slot].store(false, std::memory_order_release);
 		m_slotEvents.Begin(slot, true);
 		m_pendingWork[m_qTail] = { slot, nullptr, mainRtv, releaseQueue, frameId, true, false, preserveReplay };
+		if (traceReadback) m_pendingWork[m_qTail].readbackQueued = ReadbackQpc();
 		m_qTail = (m_qTail + 1) % kNumSlots;
 		++m_qCount;
 	}
@@ -617,6 +625,10 @@ bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *
 		dctx->ResolveSubresource(resolved, 0, tex, subres, td.Format);
 		tex = resolved;
 		subres = 0u;
+	}
+	if (times && m_readbackSubmit.execEnd) {
+		times->submit = m_readbackSubmit;
+		times->submit.copyStart = ReadbackQpc();
 	}
 	dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
 	LARGE_INTEGER rbT0{};
@@ -1079,7 +1091,9 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	};
 	if (IsDeviceRemoved()) return cancel();
 	if (wi.preserveReplay) {
+		if (wi.readbackQueued) m_readbackSubmit.execStart = ReadbackQpc();
 		m_exec.Execute(m_cmdBufs[wi.slot], false, nullptr, wi.mainRtv, nullptr, nullptr, 1.0f, true);
+		if (wi.readbackQueued) m_readbackSubmit.execEnd = ReadbackQpc();
 		retire();
 		return;
 	}
@@ -1211,10 +1225,12 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_lastCanPinReplay = false;
 		return cancel();
 	}
+	if (wi.readbackQueued) m_readbackSubmit.execStart = ReadbackQpc();
 	const bool simDirectBb = m_exec.Execute(m_cmdBufs[wi.slot], false, hasLive ? &liveView : nullptr, wi.mainRtv,
 	               simCanDirectBb ? m_bbRtv : nullptr, simCanDirectBb ? m_bbTex : nullptr,
 	               hasLive ? subTickAlpha : 1.0f, false,
 	               hasLive ? projScale : 1.0f, hasLive ? radarDYaw : 0.0f, willRefreshSim, canPinReplay);
+	if (wi.readbackQueued) m_readbackSubmit.execEnd = ReadbackQpc();
 	const bool prepSkipped = m_exec.LastPrepSkippedDraw();
 	if (doGpuQ && !prepSkipped) {
 		m_ctx->End(m_tsEnd[m_tsWriteIdx]); m_ctx->End(m_tsDisjoint[m_tsWriteIdx]);
@@ -1275,6 +1291,7 @@ void D3D11Presenter::RenderHeartbeat()
 
 void D3D11Presenter::ThreadLoop()
 {
+	m_readbackSubmit = {};
 	LARGE_INTEGER freq{};
 	QueryPerformanceFrequency(&freq);
 	if (freq.QuadPart > 0) m_qpcFreq = freq.QuadPart;
@@ -1317,6 +1334,7 @@ void D3D11Presenter::ThreadLoop()
 		}
 
 		if (hasWork && wi.slot >= 0 && wi.slot < kNumSlots) {
+			if (wi.readbackQueued) m_readbackSubmit = {wi.readbackQueued, ReadbackQpc()};
 			RenderHeartbeat();
 			// Keep the complete previous world live until this submission can bind its real VS.
 			auto &cmd = m_cmdBufs[wi.slot];
@@ -1346,6 +1364,7 @@ void D3D11Presenter::ThreadLoop()
 			DrainStaticTexUploads(0);
 			if (!sPreserveReplay) ReleaseReplaySlot();
 			sFn(sUser, m_dev, m_ctx);
+			if (m_readbackSubmit.queued) m_readbackSubmit = {};
 			SetEvent(m_evSyncDone);
 			continue;
 		}

@@ -67,6 +67,9 @@ struct DebugDisplayFrame {
 };
 
 inline std::atomic<uint32_t> g_debugCaptureId{0}; // [Atomic: SimThread -> RenderThread] isolate delayed timestamp results
+inline std::atomic<uint32_t> g_rageReadbackCaptureId{0};
+void DebugSessionRecordReadbackPhases(uint32_t captureId, uint64_t frame, uint32_t seq,
+                                      uint32_t width, uint32_t height, bool ok, const ReadbackPhaseTicks &phases);
 void DebugSessionRecordGpu(uint32_t captureId, uint32_t seq, const double *ms, bool saturated);
 void DebugSessionRecordRenderFrame(bool isReplay, float frameDtMs, float execMs, float presMs,
                                    float gpuMs, bool wsd, uint32_t cmdBytes, DebugDisplayFrame display = {});

@@ -157,11 +157,16 @@ int main()
 	snap.rtW = 1920;
 	snap.rtH = 1080;
 	DebugSessionRecordExecInfo(snap);
+	const auto rageId = g_rageReadbackCaptureId.load();
+	const ReadbackPhaseTicks phases{{2, 20, 3, 10, 4, 5, 6, 8}, true};
+	DebugSessionRecordReadbackPhases(rageId, 99, 123, 512, 512, true, phases);
+	DebugSessionRecordReadbackPhases(rageId + 1u, 99, 124, 512, 512, true, phases);
 	if (!EndSession()) return 3;
 	Check(attached.find("[MC_RAGE_V1 ") != attached.npos, "rage mode did not preserve ordinary frames");
 	Check(attached.find("mode=rage") != attached.npos, "missing raw event mode");
-	Check(attached.find("[MC_RAGE_INDEX total=2002 kept=2002 omitted=0]") != attached.npos,
+	Check(attached.find("[MC_RAGE_INDEX total=2003 kept=2003 omitted=0]") != attached.npos,
 	      "WSD or missing event in timeline");
+	Check(attached.find(",99,123,512,512,1,") != attached.npos, "rage capture lost the timed readback");
 	Check(attached.find(",99,8000,1000,2000,2250,3000,0,1,1\n") != attached.npos, "wrong replay microstutter context");
 	Check(attached.find(",741,0,1920,1080,") < attached.find("[/MC_RAGE_V1]") &&
 	      attached.find("[/MC_RAGE_V1]") < attached.find("[MC_BUILD "), "tail upload would lose capture metadata");
@@ -175,6 +180,8 @@ int main()
 	slow.workMs = 346.72f;
 	slow.activity.calls[TickActivity::GameEvent] = 1;
 	slow.activity.us[TickActivity::GameEvent] = 337680;
+	slow.readbacks.submitTimed = 15;
+	slow.readbacks.submitUs = {450, 18000, 5400, 22000, 3500, 650, 9100, 500};
 	DebugSessionRecordSimCpu(slow);
 	if (!EndSession()) return 3;
 	Check(attached.find("[MC_CPU sampler=off ") != attached.npos, "nostack still sampling");
@@ -182,6 +189,9 @@ int main()
 	      "nostack lost manual details");
 	Check(attached.find("[MC_GAME_EVENT frame=15329 seq=15332 entries=1 ") != attached.npos,
 	      "manual report cannot separate client time from wrapper time");
+	Check(attached.find("[MC_READBACK_PHASES frame=15329 seq=15332 calls=15 enqueueUs=450 queueUs=18000 "
+	                    "preExecUs=5400 execUs=22000 prepareUs=3500 copyUs=650 mapUs=9100 finishUs=500]")
+	      != attached.npos, "report tail lost the readback phase totals");
 	DeleteFileA(g_logPath);
 	DebugSessionCommand("rage");
 	Check(g_sess.targetSec == 20 && g_sess.rage.Enabled(), "default rage duration");
