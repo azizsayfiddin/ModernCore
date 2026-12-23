@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include "raster_status.h"
 #include "../core/debug_cpu_profiler.h"
 #include "../core/debug_skin.h"
 #include "async_upload_queue.h"
@@ -726,6 +727,7 @@ private:
 	BOOL                      m_cursorVis    = FALSE;
 	std::atomic<bool>         m_d3dCursorVis{ false };
 	D11StateBlock9           *m_recordingSb  = nullptr;
+	ScanlineReader            m_scanline;
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
