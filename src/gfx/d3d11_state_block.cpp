@@ -384,7 +384,7 @@ void ProxyD3D11Device9::ResetLightStore()
 	for (uint32_t s = 0; s < 8u; ++s) m_hwLightOwner[s] = 0xFFFFFFFFu;
 	m_lightStore.clear();
 	m_lightStoreEn.clear();
-	m_lightSpilled = false;
+	m_displacedLights.clear();
 }
 
 void ProxyD3D11Device9::SetLightImpl(DWORD idx, const D3DLIGHT9 &light)
@@ -429,6 +429,11 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 	for (DWORD hw = 0; hw < 8u; ++hw) {
 		if (m_hwLightOwner[hw] == idx) { mapped = hw; break; }
 	}
+	if (mapped >= 8u) {
+		// Either it gets a slot below or it is being turned off.
+		const auto it = std::find(m_displacedLights.begin(), m_displacedLights.end(), idx);
+		if (it != m_displacedLights.end()) m_displacedLights.erase(it);
+	}
 	if (en) {
 		if (mapped < 8u) {
 			if (!m_lightEn[mapped]) {
@@ -442,7 +447,7 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		else {
 			for (DWORD s = 0; s < 8u; ++s) { if (m_hwLightOwner[s] == 0xFFFFFFFFu) { hw = s; break; } }
 		}
-		if (hw >= 8u) { hw = 7u; m_lightSpilled = true; }
+		if (hw >= 8u) { hw = 7u; m_displacedLights.push_back(m_hwLightOwner[hw]); }
 		m_hwLightOwner[hw] = idx;
 		if (memcmp(&m_lights[hw], &m_lightStore[idx], sizeof(D3DLIGHT9)) != 0) {
 			m_lights[hw] = m_lightStore[idx];
@@ -455,16 +460,16 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 	} else if (mapped < 8u) {
 		m_hwLightOwner[mapped] = 0xFFFFFFFFu;
 		// The game still counts a displaced light as on, so the freed slot goes back to it.
-		for (DWORD i = 0; m_lightSpilled && i < m_lightStoreEn.size(); ++i) {
-			if (!m_lightStoreEn[i] || std::find(m_hwLightOwner, m_hwLightOwner + 8, i) != m_hwLightOwner + 8) continue;
-			m_hwLightOwner[mapped] = i;
-			if (memcmp(&m_lights[mapped], &m_lightStore[i], sizeof(D3DLIGHT9)) != 0) {
-				m_lights[mapped] = m_lightStore[i];
+		if (const auto it = std::min_element(m_displacedLights.begin(), m_displacedLights.end()); it != m_displacedLights.end()) {
+			const DWORD back = *it;
+			m_displacedLights.erase(it);
+			m_hwLightOwner[mapped] = back;
+			if (memcmp(&m_lights[mapped], &m_lightStore[back], sizeof(D3DLIGHT9)) != 0) {
+				m_lights[mapped] = m_lightStore[back];
 				Cmd().Emit(CmdOp::SetLight, CmdSetLight{ mapped, m_lights[mapped] });
 			}
 			return;
 		}
-		m_lightSpilled = false;
 		if (m_lightEn[mapped]) {
 			m_lightEn[mapped] = false;
 			Cmd().Emit(CmdOp::LightEnable, CmdSetU32{ mapped, 0u });

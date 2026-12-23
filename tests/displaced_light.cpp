@@ -79,6 +79,44 @@ int main()
 	bool none = true;
 	for (DWORD i = 0; i < 10u; ++i) none &= !lit(i);
 	Check(none, "disabled lights do not come back");
+
+	// Sparse IDs: the cost must follow the number of enabled lights, not the largest ID.
+	constexpr DWORD kFirst[] = { 0u, 65520u };
+	double micros[2]{};
+	for (int set = 0; set < 2; ++set) {
+		const DWORD base = kFirst[set];
+		auto red = [&](DWORD i) { return static_cast<float>(100u * (set + 1) + i); };
+		auto on = [&](DWORD i) { return SlotHas(Fixture{}, dev, red(i)); };
+		for (DWORD i = 0; i < 10u; ++i) {
+			D3DLIGHT9 light{};
+			light.Type = D3DLIGHT_DIRECTIONAL;
+			light.Direction.z = 1.0f;
+			light.Diffuse.r = red(i);
+			dev->SetLight(base + i, &light);
+			dev->LightEnable(base + i, TRUE);
+		}
+		Check(!on(7u) && !on(8u) && on(9u), "two lights are displaced");
+		dev->LightEnable(base + 7u, FALSE); // Turned off while displaced.
+		dev->LightEnable(base + 9u, FALSE);
+		Check(!on(7u) && on(8u) && !on(9u), "only the enabled one returns");
+		dev->LightEnable(base + 7u, TRUE);
+		dev->LightEnable(base + 9u, TRUE);
+		dev->LightEnable(base + 2u, FALSE);
+		dev->LightEnable(base + 4u, FALSE);
+		bool rest = !on(2u) && !on(4u);
+		for (DWORD i : { 0u, 1u, 3u, 5u, 6u, 7u, 8u, 9u }) rest &= on(i);
+		Check(rest, "both displaced lights take the freed slots");
+
+		dev->LightEnable(base + 2u, TRUE);
+		LARGE_INTEGER t0{}, t1{}, freq{};
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&t0);
+		for (int i = 0; i < 2000; ++i) { dev->LightEnable(base + 4u, TRUE); dev->LightEnable(base + 4u, FALSE); }
+		QueryPerformanceCounter(&t1);
+		micros[set] = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e6 / static_cast<double>(freq.QuadPart) / 2000.0;
+		for (DWORD i = 0; i < 10u; ++i) dev->LightEnable(base + i, FALSE);
+	}
+	std::printf("[PERF] enable/disable pair: %.3f us from ID 0, %.3f us from ID 65520\n", micros[0], micros[1]);
 	cmd->ReleaseRetained();
 	Record(Fixture{}, dev, nullptr);
 	delete cmd;
