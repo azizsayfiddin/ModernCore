@@ -522,6 +522,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDirect3D(IDirect3D9 **pp)
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 {
 	if (!pCaps) return D3DERR_INVALIDCALL;
+	D3DRASTER_STATUS raster{};
+	const DWORD scanCap = SUCCEEDED(GetRasterStatus(0u, &raster)) ? D3DCAPS_READ_SCANLINE : 0u;
 	if (m_parentD3D && SUCCEEDED(m_parentD3D->GetDeviceCaps(m_createParams.AdapterOrdinal, m_createParams.DeviceType, pCaps))) {
 		pCaps->Caps2                  |= D3DCAPS2_FULLSCREENGAMMA;
 		pCaps->VertexShaderVersion     = D3DVS_VERSION(3, 0);
@@ -530,10 +532,12 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetDeviceCaps(D3DCAPS9 *pCaps)
 		pCaps->MaxTextureBlendStages   = 4;
 		pCaps->MaxActiveLights         = 8;
 		pCaps->NumSimultaneousRTs      = 1;
+		pCaps->Caps = (pCaps->Caps & ~D3DCAPS_READ_SCANLINE) | scanCap;
 		return D3D_OK;
 	}
 	memset(pCaps, 0, sizeof(*pCaps));
 	pCaps->DeviceType                 = D3DDEVTYPE_HAL;
+	pCaps->Caps                       = scanCap;
 	pCaps->Caps2                      = D3DCAPS2_CANAUTOGENMIPMAP | D3DCAPS2_DYNAMICTEXTURES | D3DCAPS2_FULLSCREENGAMMA;
 	pCaps->DevCaps                    = D3DDEVCAPS_HWTRANSFORMANDLIGHT | D3DDEVCAPS_DRAWPRIMTLVERTEX |
 	                                    D3DDEVCAPS_PUREDEVICE | D3DDEVCAPS_TLVERTEXSYSTEMMEMORY;
@@ -592,12 +596,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetCreationParameters(D3DDEVICE_CRE
 	return D3D_OK;
 }
 
-HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRasterStatus(UINT, D3DRASTER_STATUS *p)
+HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRasterStatus(UINT swapChain, D3DRASTER_STATUS *p)
 {
-	if (!p) return D3DERR_INVALIDCALL;
-	p->InVBlank = TRUE;
-	p->ScanLine = 0;
-	return D3D_OK;
+	if (!p || swapChain != 0u) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
+	return m_scanline.Read(m_hwnd, *p);
 }
 
 void ProxyD3D11Device9::SetDetourEntries(void *presentFn, void *resetFn, void *endSceneFn)
@@ -879,7 +882,7 @@ HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)
 	m_emittedRetainedThisFrame = false;
 	m_lastSyncedCmdSeq         = 0u;
 	m_curPassthroughMotionId   = 0u;
-	m_presenter.SetGammaRamp(m_gamma);
+	m_presenter.SetGammaRamp(m_gamma); m_scanline.Reset();
 	InitDefaultState();
 
 	if (!m_curCmd)
