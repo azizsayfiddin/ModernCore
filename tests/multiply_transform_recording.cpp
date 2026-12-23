@@ -50,6 +50,17 @@ bool Is(Device *dev, D3DTRANSFORMSTATETYPE state, float s)
 	const D3DMATRIX want = Scale(s);
 	return SUCCEEDED(dev->GetTransform(state, &got)) && memcmp(&got, &want, sizeof(want)) == 0;
 }
+
+Device *g_dev;
+bool    g_armed;
+HRESULT g_nested;
+
+void BeginOnce()
+{
+	if (!g_armed) return;
+	g_armed  = false;
+	g_nested = g_dev->BeginStateBlock();
+}
 }
 
 int main()
@@ -80,6 +91,28 @@ int main()
 		Check(Is(dev, state, 3.0f), "SetTransform is still recorded");
 		block->Release();
 	}
+
+	// VIEW and PROJECTION run a flush callback, which must still see the recording.
+	g_dev = dev;
+	dev->SetRetainedCallbacks(BeginOnce, nullptr);
+	for (const auto state : { D3DTS_VIEW, D3DTS_PROJECTION }) {
+		IDirect3DStateBlock9 *block = nullptr;
+		dev->SetTransform(state, &two);
+		if (FAILED(dev->BeginStateBlock())) return 6;
+		dev->SetRenderState(D3DRS_TEXTUREFACTOR, 7u);
+		g_armed = true;
+		dev->MultiplyTransform(state, &three);
+		Check(!g_armed && g_nested == D3DERR_INVALIDCALL, "a nested recording is refused inside MultiplyTransform");
+		Check(Is(dev, state, 6.0f), "the live matrix is still multiplied");
+		if (FAILED(dev->EndStateBlock(&block)) || !block) return 7;
+		dev->SetRenderState(D3DRS_TEXTUREFACTOR, 1u);
+		block->Apply();
+		DWORD factor = 0;
+		dev->GetRenderState(D3DRS_TEXTUREFACTOR, &factor);
+		Check(factor == 7u, "the first recording is kept");
+		block->Release();
+	}
+	dev->SetRetainedCallbacks(nullptr, nullptr);
 	cmd->ReleaseRetained();
 	Record(Fixture{}, dev, nullptr);
 	delete cmd;
