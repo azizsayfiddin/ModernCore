@@ -474,6 +474,8 @@ public:
 	void                 SubmitWorld2DAnchors(const D3DMATRIX &simView, const D3DMATRIX &simProj,
 	                                          uint32_t vpW, uint32_t vpH,
 	                                          const World2DAnchor *anchors, uint32_t count);
+	HRESULT              StretchPlainSurface(D11Surface9 *src, const RECT *srcR, D11Surface9 *dst, const RECT *dstR,
+	                                         D3DTEXTUREFILTERTYPE filter);
 	bool                 TryGpuLoadSurfaceFromSurface(IDirect3DSurface9 *dst, const RECT *dstR,
 	                                                  IDirect3DSurface9 *src, const RECT *srcR,
 	                                                  DWORD filter, D3DCOLOR colorKey);
