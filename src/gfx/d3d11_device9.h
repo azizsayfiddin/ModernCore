@@ -185,7 +185,14 @@ public:
 	HRESULT STDMETHODCALLTYPE GetVertexShader(IDirect3DVertexShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT start, CONST int *data, UINT count) override;
+	HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT start, CONST int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
+			memcpy(&m_vsConstI[(start + i) * 4u], &data[i * 4u], 16u);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
@@ -212,7 +219,14 @@ public:
 	HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9 **pp) override;
 	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT startReg, CONST float *data, UINT vec4Cnt) override;
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT startReg, float *data, UINT vec4Cnt) override;
-	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT start, CONST int *data, UINT count) override;
+	HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT start, CONST int *data, UINT count) override
+	{
+		if (!data) return D3DERR_INVALIDCALL;
+		if (count > 0u) D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetShaderConstantI);
+		for (UINT i = 0u; i < count && (start + i) < 16u; ++i)
+			memcpy(&m_psConstI[(start + i) * 4u], &data[i * 4u], 16u);
+		return D3D_OK;
+	}
 	HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT start, int *data, UINT count) override
 	{
 		if (!data) return D3DERR_INVALIDCALL;
@@ -594,7 +608,6 @@ private:
 	void ReplayAllStateToCmd();
 	void RecordLast3DViewIfPerspective();
 	void FlushDirtyShaderConsts();
-	void MarkShaderIntsDirty();
 	void FlushWorldTransformCmd() {
 		if (m_worldCmdDirty) { m_worldCmdDirty = false; Cmd().Emit(CmdOp::SetTransform, CmdSetTransform{ static_cast<uint32_t>(D3DTS_WORLD), m_world }); }
 	}
@@ -694,7 +707,6 @@ private:
 	DWORD                     m_fvf          = 0;
 	int                       m_vsConstI[16 * 4] = {};
 	int                       m_psConstI[16 * 4] = {};
-	bool                      m_vsIntsDirty = false, m_psIntsDirty = false;
 	D11VertexShader9         *m_vs           = nullptr;
 	D11PixelShader9          *m_ps           = nullptr;
 	uint32_t                  m_custShaderBindSeq = 0;

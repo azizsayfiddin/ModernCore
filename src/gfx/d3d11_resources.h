@@ -9,7 +9,6 @@
 #include <string.h>
 #include <vector>
 
-#include "shader_int_consts.h"
 #include "tex_array_pool.h"
 
 namespace mc::gfx {
@@ -872,17 +871,12 @@ public:
 		return m_job->result;
 	}
 	bool RebuildForNewDevice(ID3D11Device *dev);
-	bool UsesRuntimeInts() const { return m_runtimeInts != 0u; }
-	// The shader to draw with for these integer constants (this one if it does not read them).
-	D11VertexShader9 *ForInts(const int *ints);
 	uint32_t m_lastRetainFrame = 0;
 
 private:
 	ProxyD3D11Device9 *m_dev;
 	DualRefCount       m_refs;
 	std::vector<DWORD> m_bytecode;
-	uint32_t           m_runtimeInts = 0u;
-	IntConstVariants<D11VertexShader9> m_intVariants;
 	TranspiledShader   m_compiled;
 	VertexCompileJob  *m_job;
 };
@@ -903,17 +897,12 @@ public:
 
 	const TranspiledShader &Compiled() const { return m_compiled; }
 	bool RebuildForNewDevice(ID3D11Device *dev);
-	bool UsesRuntimeInts() const { return m_runtimeInts != 0u; }
-	// The shader to draw with for these integer constants (this one if it does not read them).
-	D11PixelShader9 *ForInts(const int *ints);
 	uint32_t m_lastRetainFrame = 0;
 
 private:
 	ProxyD3D11Device9 *m_dev;
 	DualRefCount       m_refs;
 	std::vector<DWORD> m_bytecode;
-	uint32_t           m_runtimeInts = 0u;
-	IntConstVariants<D11PixelShader9> m_intVariants;
 	TranspiledShader   m_compiled;
 };
 

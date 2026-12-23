@@ -816,18 +816,6 @@ D11VertexShader9::D11VertexShader9(ProxyD3D11Device9 *dev, const DWORD *func, si
 {
 	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLiveVs(this); }
 	if (func && dwords) m_bytecode.assign(func, func + dwords);
-	m_runtimeInts = RuntimeIntConstMask(m_bytecode.data(), m_bytecode.size());
-}
-
-D11VertexShader9 *D11VertexShader9::ForInts(const int *ints)
-{
-	if (!m_runtimeInts || !m_dev) return this;
-	auto *variant = m_intVariants.Get(m_bytecode, m_runtimeInts, ints, [this](const std::vector<DWORD> &code) {
-		IDirect3DVertexShader9 *made = nullptr;
-		m_dev->CreateVertexShader(code.data(), &made);
-		return static_cast<D11VertexShader9 *>(made);
-	});
-	return variant ? variant : this;
 }
 
 D11VertexShader9::~D11VertexShader9()
@@ -906,18 +894,6 @@ D11PixelShader9::D11PixelShader9(ProxyD3D11Device9 *dev, const DWORD *func, size
 {
 	if (m_dev) { m_dev->AddRef(); m_dev->RegisterLivePs(this); }
 	if (func && dwords) m_bytecode.assign(func, func + dwords);
-	m_runtimeInts = RuntimeIntConstMask(m_bytecode.data(), m_bytecode.size());
-}
-
-D11PixelShader9 *D11PixelShader9::ForInts(const int *ints)
-{
-	if (!m_runtimeInts || !m_dev) return this;
-	auto *variant = m_intVariants.Get(m_bytecode, m_runtimeInts, ints, [this](const std::vector<DWORD> &code) {
-		IDirect3DPixelShader9 *made = nullptr;
-		m_dev->CreatePixelShader(code.data(), &made);
-		return static_cast<D11PixelShader9 *>(made);
-	});
-	return variant ? variant : this;
 }
 
 D11PixelShader9::~D11PixelShader9()
