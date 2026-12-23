@@ -690,6 +690,7 @@ private:
 	bool                      m_viewProjDirty = true;
 	bool                      m_worldCmdDirty = false;
 	uint8_t                   m_dynVbMask     = 0;
+	ScanlineReader            m_scanline;
 	D3DMATERIAL9              m_material{};
 	D3DLIGHT9                 m_lights[8]{};
 	bool                      m_lightEn[8]   = {};
@@ -727,7 +728,6 @@ private:
 	BOOL                      m_cursorVis    = FALSE;
 	std::atomic<bool>         m_d3dCursorVis{ false };
 	D11StateBlock9           *m_recordingSb  = nullptr;
-	ScanlineReader            m_scanline;
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
