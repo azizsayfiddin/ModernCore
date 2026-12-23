@@ -98,6 +98,9 @@ int main()
 	IDirect3DSurface9 *rt = nullptr;
 	Check(SUCCEEDED(dev->CreateRenderTarget(64, 64, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr)), "render target");
 	Check(rt && SUCCEEDED(dev->StretchRect(a, nullptr, rt, nullptr, D3DTEXF_LINEAR)), "stretch a plain surface to a render target");
+	const RECT invalid{ -1, 0, 15, 16 };
+	Check(rt && dev->StretchRect(a, &invalid, rt, nullptr, D3DTEXF_LINEAR) == D3DERR_INVALIDCALL,
+	      "reject an invalid source rectangle before recording a GPU stretch");
 	std::printf("plain_surfaces failures=%d\n", failures);
 	std::fflush(stdout);
 	ExitProcess(failures != 0);

@@ -436,11 +436,16 @@ HRESULT ProxyD3D11Device9::StretchPlainSurface(D11Surface9 *src, const RECT *src
                                                D3DTEXTUREFILTERTYPE filter)
 {
 	const D3DSURFACE_DESC &s = src->Desc(), &d = dst->Desc();
-	if (s.Pool != D3DPOOL_DEFAULT || d.Pool != D3DPOOL_DEFAULT) return D3DERR_INVALIDCALL;
+	if (s.Pool != D3DPOOL_DEFAULT || d.Pool != D3DPOOL_DEFAULT || src == dst) return D3DERR_INVALIDCALL;
+	const RECT sr = srcR ? *srcR : RECT{ 0, 0, static_cast<LONG>(s.Width), static_cast<LONG>(s.Height) };
+	const RECT dr = dstR ? *dstR : RECT{ 0, 0, static_cast<LONG>(d.Width), static_cast<LONG>(d.Height) };
+	const auto valid = [](const RECT &r, const D3DSURFACE_DESC &desc) {
+		return r.left >= 0 && r.top >= 0 && r.right > r.left && r.bottom > r.top &&
+		       static_cast<UINT>(r.right) <= desc.Width && static_cast<UINT>(r.bottom) <= desc.Height;
+	};
+	if (!valid(sr, s) || !valid(dr, d)) return D3DERR_INVALIDCALL;
 	if (!dst->D3DTex()) {
-		// Two CPU surfaces: a plain copy works, scaling and format conversion need a GPU target.
-		const RECT sr = srcR ? *srcR : RECT{ 0, 0, static_cast<LONG>(s.Width), static_cast<LONG>(s.Height) };
-		const RECT dr = dstR ? *dstR : RECT{ 0, 0, static_cast<LONG>(d.Width), static_cast<LONG>(d.Height) };
+		// Scaling and format conversion need a GPU target.
 		if (sr.right - sr.left != dr.right - dr.left || sr.bottom - sr.top != dr.bottom - dr.top) return D3DERR_INVALIDCALL;
 		const POINT at{ dr.left, dr.top };
 		return UpdateSurface(src, &sr, dst, &at);
