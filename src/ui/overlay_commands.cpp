@@ -69,8 +69,16 @@ void __cdecl hkCmdMc(const char *arg)
 	if (arg) {
 		while (*arg == ' ' || *arg == '\t') ++arg;
 	}
-	LogInfo("SampCmd: /%s '%s'", g_cfg.chatCommandName, arg ? arg : "");
-	if (!arg || arg[0] == '\0' || _stricmp(arg, "help") == 0) {
+	// The commands below compare whole words, so a trailing space must not make them unknown.
+	char trimmed[256]{};
+	size_t len = arg ? strlen(arg) : 0u;
+	if (len < sizeof(trimmed)) {
+		while (len > 0u && (arg[len - 1u] == ' ' || arg[len - 1u] == '\t')) --len;
+		if (len > 0u) memcpy(trimmed, arg, len);
+		arg = trimmed;
+	}
+	LogInfo("SampCmd: /%s '%s'", g_cfg.chatCommandName, arg);
+	if (arg[0] == '\0' || _stricmp(arg, "help") == 0) {
 		SendMcCommandList();
 		return;
 	}
