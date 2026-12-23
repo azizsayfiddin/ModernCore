@@ -149,11 +149,8 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 		startupParams.BackBufferHeight = fitted.height;
 		PlanAmazingCameraExtent(requested, fitted);
 	}
-	const bool allowReserve = MapTextureReserve::Supported(m_presenter.Device(), SentinelEnv().hasArizona,
-	                                                      m_presenter.IsVirtualGpu() || m_presenter.IsHybridGpu(),
-	                                                      m_presenter.AdapterVramMb());
 	if (SentinelEnv().hasArizona) {
-		const bool started = allowReserve && m_mapReserve.Start(m_presenter.Device());
+		const bool started = StartMapTextureReserve();
 		LogInfo("Arizona map texture reserve: active=%d", started);
 	}
 	m_swapChain9 = new D11SwapChain9(this);
@@ -163,6 +160,14 @@ bool ProxyD3D11Device9::Initialize(D3DPRESENT_PARAMETERS &startupParams)
 	ReplayAllStateToCmd();
 	RecordLifecycle(LifecycleEvent::CreateDevice, m_pp.BackBufferWidth, m_pp.BackBufferHeight);
 	return true;
+}
+
+bool ProxyD3D11Device9::StartMapTextureReserve()
+{
+	auto *dev = m_presenter.Device();
+	// Reserve textures stay on the rendering adapter, including when another adapter presents them.
+	return MapTextureReserve::Supported(dev, SentinelEnv().hasArizona, m_presenter.IsVirtualGpu(),
+	                                    m_presenter.AdapterVramMb()) && m_mapReserve.Start(dev);
 }
 
 bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)

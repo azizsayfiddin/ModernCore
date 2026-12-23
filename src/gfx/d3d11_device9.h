@@ -592,6 +592,7 @@ private:
 	bool DrainAsyncUploads();
 	void DiscardAsyncUploads();
 
+	bool StartMapTextureReserve();
 	bool CreateMainTargets(UINT w, UINT h);
 	void ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp);
 	void RestoreDisplayModeIfNeeded();

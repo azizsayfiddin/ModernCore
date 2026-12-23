@@ -13,6 +13,8 @@
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #include "core/debug_cpu_profiler.h"
+#include "core/config.h"
+#include "core/sentinel.h"
 #include "gfx/d3d11_cmd_stream.h"
 #include "gfx/d3d11_presenter.h"
 #include "gfx/d3d11_resources.h"
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <new>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include "gfx/d3d11_device9.h"
 using namespace mc::gfx;
@@ -33,22 +36,92 @@ template<class Tag, auto member> Access<Tag,member> Access<Tag,member>::inst{};
 #include "core/debug_diag.h"
 struct Pres { inline static D3D11Presenter ProxyD3D11Device9::*value{}; };
 struct Gpu { inline static ID3D11Device *D3D11Presenter::*value{}; };
+struct Exec { inline static D3D11Executor D3D11Presenter::*value{}; };
+struct Vram { inline static uint32_t D3D11Executor::*value{}; };
+struct Virtual { inline static bool D3D11Executor::*value{}; };
 template struct Access<Pres, &ProxyD3D11Device9::m_presenter>;
 template struct Access<Gpu, &D3D11Presenter::m_dev>;
+template struct Access<Exec, &D3D11Presenter::m_exec>;
+template struct Access<Vram, &D3D11Executor::m_adapterVramMb>;
+template struct Access<Virtual, &D3D11Executor::m_isVirtualGpu>;
 
 struct Reserve { inline static MapTextureReserve ProxyD3D11Device9::*value{}; };
 struct Work { inline static PTP_WORK MapTextureReserve::*value{}; };
+struct StartReserve { inline static bool (ProxyD3D11Device9::*value)(){}; };
 template struct Access<Reserve, &ProxyD3D11Device9::m_mapReserve>;
 template struct Access<Work, &MapTextureReserve::m_work>;
+template struct Access<StartReserve, &ProxyD3D11Device9::StartMapTextureReserve>;
 
-int main()
+static int TestHybridHardware()
 {
+	HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 320, 240,
+	                              nullptr, nullptr, nullptr, nullptr);
+	if (!window) return 2;
+	mc::g_cfg.borderless = false;
+	mc::g_cfg.exclusiveFullscreen = false;
+	D3DPRESENT_PARAMETERS pp{};
+	pp.hDeviceWindow = window;
+	pp.Windowed = TRUE;
+	pp.BackBufferWidth = 320;
+	pp.BackBufferHeight = 240;
+	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
+	pp.EnableAutoDepthStencil = TRUE;
+	pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+	auto *dev = new ProxyD3D11Device9(nullptr, window, pp, 0, D3DDEVTYPE_HAL, 0);
+	const bool initialized = dev->Initialize(pp);
+	auto &presenter = dev->*Pres::value;
+	auto &reserve = dev->*Reserve::value;
+	auto *gpu = presenter.Device();
+	D3D11_FEATURE_DATA_THREADING threading{};
+	const bool concurrent = gpu && SUCCEEDED(gpu->CheckFeatureSupport(D3D11_FEATURE_THREADING, &threading, sizeof(threading))) &&
+	                        threading.DriverConcurrentCreates;
+	std::printf("Arizona hardware: initialized=%d nativeCrossAdapter=%d concurrent=%d vramMiB=%u\n",
+	            initialized, presenter.IsHybridGpu(), concurrent, presenter.AdapterVramMb());
+	int result = 2;
+	if (initialized && !presenter.IsVirtualGpu() && concurrent && presenter.AdapterVramMb() >= 1792u) {
+		result = 1;
+		(presenter.*Exec::value).SetHybridGpu(true);
+		const_cast<mc::EnvInfo &>(mc::SentinelEnv()).hasArizona = true;
+		const bool started = (dev->*StartReserve::value)();
+		std::printf("Arizona hardware, cross-adapter policy: reserve=%d\n", started);
+		if (started) {
+			IDirect3DTexture9 *textures[32]{};
+			const auto burst = [&](unsigned start) {
+				for (unsigned i = start; i < start + 16; ++i) {
+					if (FAILED(dev->CreateTexture(128, 128, 8, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &textures[i], nullptr)))
+						return false;
+				}
+				return true;
+			};
+			const bool first = burst(0);
+			reserve.EndFrame(false);
+			WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
+			const auto before = mc::Diag().simTexCrCnt;
+			const bool second = burst(16);
+			const auto sync = mc::Diag().simTexCrCnt - before;
+			std::printf("Arizona hybrid DXT1 repeated burst: prepared=%u synchronous=%u\n", reserve.Hits(), sync);
+			result = !(first && second && reserve.Hits() == 16 && sync == 0 && SUCCEEDED(gpu->GetDeviceRemovedReason()));
+			for (auto *texture : textures) if (texture) texture->Release();
+		}
+	}
+	dev->Release();
+	DestroyWindow(window);
+	return result;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 2 && std::strcmp(argv[1], "--hardware") == 0)
+		return TestHybridHardware();
 	ID3D11Device *warp = nullptr;
 	if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
 	                              D3D11_SDK_VERSION, &warp, nullptr, nullptr))) return 1;
 	auto *dev = new ProxyD3D11Device9(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
 	auto &presenter = dev->*Pres::value;
 	presenter.*Gpu::value = warp;
+	auto &exec = presenter.*Exec::value;
+	exec.*Vram::value = 3072u;
+	exec.SetHybridGpu(true);
 	IDirect3DTexture9 *a[24]{}, *b[24]{};
 	const auto burst = [&](auto &list) {
 		for (unsigned i = 0; i < 24; ++i) {
@@ -66,10 +139,15 @@ int main()
 		return true;
 	};
 	auto &reserve = dev->*Reserve::value;
-	bool ok = !MapTextureReserve::Supported(warp, true, true, 8192) &&
-	          !MapTextureReserve::Supported(warp, false, false, 8192) &&
-	          !MapTextureReserve::Supported(warp, true, false, 1536) &&
-	          MapTextureReserve::Supported(warp, true, false, 1967);
+	const auto startReserve = [&] { return (dev->*StartReserve::value)(); };
+	bool ok = !startReserve();
+	const_cast<mc::EnvInfo &>(mc::SentinelEnv()).hasArizona = true;
+	exec.*Virtual::value = true;
+	ok &= !startReserve();
+	exec.*Virtual::value = false;
+	exec.*Vram::value = 1536u;
+	ok &= !startReserve();
+	exec.*Vram::value = 3072u;
 	// #173: OBS d3d9_shtex_init calls CreateTexture(..., &nullHandle); non-Ex D3D9 must reject it.
 	{
 		HANDLE nullShared = nullptr;
@@ -77,7 +155,13 @@ int main()
 		ok &= (dev->CreateTexture(64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &sharedOut, &nullShared) == D3DERR_INVALIDCALL) &&
 		      (sharedOut == nullptr);
 	}
-	if (!reserve.Start(warp)) return 1;
+	if (!startReserve()) {
+		std::puts("FAIL: hybrid Arizona device with concurrent creates did not start its DXT1 reserve");
+		presenter.*Gpu::value = nullptr;
+		dev->Release();
+		warp->Release();
+		return 1;
+	}
 	ok &= burst(a);
 	reserve.EndFrame(false);
 	WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
