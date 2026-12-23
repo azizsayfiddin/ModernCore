@@ -12,6 +12,8 @@ namespace mc::gfx {
 
 namespace {
 
+constexpr DWORD kD3D9RenderTargets = 4u; // Slots D3D9 addresses. Only the first one can be bound here.
+
 void Identity(D3DMATRIX &m)
 {
 	memset(&m, 0, sizeof(m));
@@ -276,6 +278,7 @@ void ProxyD3D11Device9::ReplayAllStateToCmd()
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3DSurface9 *rt)
 {
 	if (idx != 0) {
+		if (!rt && idx < kD3D9RenderTargets) return D3D_OK; // The slot is already empty.
 		D3D9IgnoredCalls().Note(D3D9IgnoredCall::kSetRenderTargetMrt);
 		return D3DERR_INVALIDCALL;
 	}
@@ -307,7 +310,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetRenderTarget(DWORD idx, IDirect3
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetRenderTarget(DWORD idx, IDirect3DSurface9 **pp)
 {
-	if (idx != 0 || !pp) return D3DERR_INVALIDCALL;
+	if (idx >= kD3D9RenderTargets || !pp) return D3DERR_INVALIDCALL;
+	if (idx != 0) { *pp = nullptr; return D3DERR_NOTFOUND; }
 	ApiLockGuard lock(&m_apiLock);
 	*pp = m_curRT;
 	if (m_curRT) m_curRT->AddRef();
