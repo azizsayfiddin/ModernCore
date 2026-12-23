@@ -319,6 +319,7 @@ const ProxyD3D11Device9::RetainedRenderStates &ProxyD3D11Device9::SnapshotRetain
 	s.alphaFuncActive      = alphaFuncActive;
 	s.alphaFuncUnsupported = alphaFuncActive && (af != D3DCMP_GREATER) && (af != D3DCMP_GREATEREQUAL);
 	s.alphaFuncLess        = (af == D3DCMP_LESS);
+	s.alphaFuncGreaterEqual = (af == D3DCMP_GREATEREQUAL);
 	s.alphaTest            = (m_rs[D3DRS_ALPHATESTENABLE] != 0) && alphaFuncActive;
 	s.alphaBlend     = (m_rs[D3DRS_ALPHABLENDENABLE] != 0);
 	s.zEnable        = (m_rs[D3DRS_ZENABLE] != 0);

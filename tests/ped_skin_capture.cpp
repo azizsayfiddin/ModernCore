@@ -111,9 +111,16 @@ int main()
 	}
 
 	// 7. The second SkyGFX ped pass (ALPHAFUNC LESS, ZWrite off) is captured with the inverted alpha test.
-	CHECK(IsSkinSoftPass(true, false));
-	CHECK(!IsSkinSoftPass(true, true));
-	CHECK(!IsSkinSoftPass(false, false));
+	int ped = 0, otherPed = 0;
+	const SkinHardPass first{ &ped, 100u, 128u };
+	CHECK(!IsSkinSoftPass({}, &ped, 100u, 128u, true, false, true));
+	CHECK(IsSkinSoftPass(first, &ped, 100u, 128u, true, false, true));
+	CHECK(!IsSkinSoftPass(first, &otherPed, 100u, 128u, true, false, true));
+	CHECK(!IsSkinSoftPass(first, &ped, 101u, 128u, true, false, true));
+	CHECK(!IsSkinSoftPass(first, &ped, 100u, 127u, true, false, true));
+	CHECK(!IsSkinSoftPass(first, &ped, 100u, 128u, true, false, false));
+	CHECK(!IsSkinSoftPass(first, &ped, 100u, 128u, true, true, true));
+	CHECK(!IsSkinSoftPass(first, &ped, 100u, 128u, false, false, true));
 	CHECK(SkinAlphaTestFlags(true, true, false) == 8u);
 	CHECK(SkinAlphaTestFlags(true, true, true) == 524288u);
 	CHECK(SkinAlphaTestFlags(false, true, true) == 0u);

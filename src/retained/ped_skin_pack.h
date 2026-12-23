@@ -94,9 +94,17 @@ inline bool AreBoundShadersRwLeftovers(const void *boundVs, const void *boundPs,
 
 // SkyGFX dualPassPed renders a ped twice: alpha >= ref with ZWrite, then alpha < ref without it.
 // Both passes must take the same path, otherwise the second one is a rigid copy beside the first.
-inline bool IsSkinSoftPass(bool alphaFuncLess, bool zWrite) noexcept
+struct SkinHardPass {
+	const void *atomic = nullptr;
+	uint64_t frame = 0u;
+	uint32_t alphaRef = 0u;
+};
+
+inline bool IsSkinSoftPass(const SkinHardPass &first, const void *atomic, uint64_t frame, uint32_t alphaRef,
+                           bool alphaFuncLess, bool zWrite, bool compatibleBlend) noexcept
 {
-	return alphaFuncLess && !zWrite;
+	return alphaFuncLess && !zWrite && compatibleBlend && first.atomic && first.atomic == atomic &&
+	       first.frame == frame && first.alphaRef == alphaRef;
 }
 
 // RenderWare tests alpha only on translucent meshes: opaque ones are redrawn whole in the soft pass.

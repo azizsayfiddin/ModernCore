@@ -326,6 +326,7 @@ public:
 		bool     alphaFuncActive;
 		bool     alphaFuncUnsupported;
 		bool     alphaFuncLess;
+		bool     alphaFuncGreaterEqual;
 		bool     alphaBlend;
 		bool     zEnable;
 		bool     zWrite;

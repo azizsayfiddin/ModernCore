@@ -4,6 +4,7 @@
 #include "../core/local_live_pose_iface.h"
 #include "../core/rw_types.h"
 #include "../gfx/retained_gpu.h"
+#include "ped_skin_pack.h"
 
 #include <stdint.h>
 #include <unordered_map>
@@ -143,6 +144,7 @@ private:
 	std::vector<uint32_t>                                              m_scratchIndices;
 
 	// Current batch state (reused across frames, zero steady-state heap allocs).
+	SkinHardPass                           m_lastHardPass;
 	std::vector<mc::gfx::SkinnedDrawSubmit> m_draws;
 	std::vector<BoneJob>                    m_jobs;
 	std::vector<BoneJobOut>                 m_jobOut;

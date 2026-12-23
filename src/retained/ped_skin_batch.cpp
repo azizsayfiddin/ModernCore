@@ -159,6 +159,7 @@ void PedSkinBatcher::EvictGeometry(const rw::RpGeometry *geom)
 
 void PedSkinBatcher::ClearCache()
 {
+	m_lastHardPass = {};
 	m_cache.clear();
 	memset(m_geomFast, 0, sizeof(m_geomFast));
 	m_prevBones.clear();
@@ -388,6 +389,8 @@ const CachedSkinnedGeometry *PedSkinBatcher::GetOrExtract(mc::gfx::ProxyD3D11Dev
 bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::RpAtomic *atomic,
                                           const rw::RpSkin *skin, const rw::RpHAnimHierarchy *hier)
 {
+	const SkinHardPass first = m_lastHardPass;
+	m_lastHardPass = {};
 	auto *trace = (g_manualTrace.load(std::memory_order_relaxed) && dev) ? &dev->SkinCaptureStats() : nullptr;
 	if (!dev || !atomic || !atomic->geometry || !atomic->object.object.parent || !skin || !hier ||
 	    !skin->boneData.invBoneToSkinMat || hier->numNodes <= 0 || hier->numNodes > 256) {
@@ -491,7 +494,12 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 		reinterpret_cast<void(__cdecl *)()>(gta::kRwD3D9RenderStateFlush)();
 	}
 	const auto &rs = dev->SnapshotRetainedRenderStates();
-	const bool softPass = IsSkinSoftPass(rs.alphaFuncLess, rs.zWrite);
+	const bool compatibleBlend = !rs.alphaBlend || (rs.srcBlend == D3DBLEND_SRCALPHA &&
+	                             rs.dstBlend == D3DBLEND_INVSRCALPHA && rs.blendOp == D3DBLENDOP_ADD);
+	const uint64_t curFid = dev->CurrentFrameId();
+	const bool softPass = IsSkinSoftPass(first, atomic, curFid, rs.alphaRef, rs.alphaFuncLess, rs.zWrite, compatibleBlend);
+	const SkinHardPass next = rs.alphaFuncGreaterEqual && rs.zWrite && compatibleBlend
+		? SkinHardPass{ atomic, curFid, rs.alphaRef + static_cast<uint32_t>(rs.alphaFuncActive) } : SkinHardPass{};
 	if (!rs.zEnable || rs.stencilEnable || (rs.colorWriteMask & 0xFu) != 0xFu || (rs.alphaFuncUnsupported && !softPass)) {
 		if (trace) ++trace->poseFallback;
 		m_snapMats.resize(srcMatOff);
@@ -650,7 +658,6 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 	}
 
 	const uint32_t drawCnt = static_cast<uint32_t>(m_draws.size() - drawStart);
-	const uint64_t curFid = dev->CurrentFrameId();
 	static uint64_t s_plRootFid = 0u;
 	static const void *s_plRoot = nullptr;
 	if (s_plRootFid != curFid) {
@@ -719,6 +726,7 @@ bool PedSkinBatcher::CaptureSkinnedAtomic(mc::gfx::ProxyD3D11Device9 *dev, rw::R
 			for (size_t di = drawStart; di < m_draws.size(); ++di) { m_draws[di].motionId = pedMotionId; m_draws[di].boundSphere[3] += 6.0f; }
 		World2DAnchorCollector::Instance().RecordPedAnchor(headPos, headOffsetZ, pedMotionId);
 	}
+	m_lastHardPass = next;
 	return true;
 }
 
