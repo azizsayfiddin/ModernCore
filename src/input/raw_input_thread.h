@@ -62,6 +62,9 @@ private:
 	int64_t               m_qpcFreq       = 0;
 	int64_t               m_pktQpc        = 0;
 	int64_t               m_pktPeriodQpc  = 0;
+	// Last absolute position in pixels, y in the high half (remote desktop, virtual machines, tablets).
+	static constexpr int64_t kNoAbsPos = INT64_MIN;
+	std::atomic<int64_t>  m_absPos{ kNoAbsPos };
 	int32_t               m_lastDx        = 0;
 	int32_t               m_lastDy        = 0;
 	// [InputThread -> SimThread] Only the writer owns Writing, only the consumer owns Ready.

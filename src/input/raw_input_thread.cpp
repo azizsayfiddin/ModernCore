@@ -110,25 +110,37 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 		m_cachedGateOk.store(gateOk, std::memory_order_relaxed);
 		m_lastGateMs.store(nowMs ? nowMs : 1u, std::memory_order_relaxed);
 	}
-	if (!gateOk)
+	if (!gateOk) {
+		m_absPos.store(kNoAbsPos, std::memory_order_relaxed);
 		return;
+	}
 
 	InterlockedIncrement(&m_packetCount);
 	const RAWMOUSE &m = ri->data.mouse;
-	const bool relMove = ((m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) && (m.lLastX != 0 || m.lLastY != 0);
+	LONG dx = m.lLastX, dy = m.lLastY;
+	if (m.usFlags & MOUSE_MOVE_ABSOLUTE) {
+		const bool desk = (m.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+		const int32_t x = MulDiv(m.lLastX, GetSystemMetrics(desk ? SM_CXVIRTUALSCREEN : SM_CXSCREEN), 65535);
+		const int32_t y = MulDiv(m.lLastY, GetSystemMetrics(desk ? SM_CYVIRTUALSCREEN : SM_CYSCREEN), 65535);
+		const int64_t pos  = static_cast<int64_t>((static_cast<uint64_t>(static_cast<uint32_t>(y)) << 32u) | static_cast<uint32_t>(x));
+		const int64_t prev = m_absPos.exchange(pos, std::memory_order_relaxed);
+		// The first position only sets the origin, otherwise the camera would jump.
+		dx = (prev == kNoAbsPos) ? 0 : x - static_cast<int32_t>(static_cast<uint32_t>(prev));
+		dy = (prev == kNoAbsPos) ? 0 : y - static_cast<int32_t>(prev >> 32);
+	}
+	const bool moved = dx != 0 || dy != 0;
 	int64_t pktQpc = 0;
-	if (relMove || mc::IsDebugSessionActive()) {
+	if (moved || mc::IsDebugSessionActive()) {
 		LARGE_INTEGER rLi{}; QueryPerformanceCounter(&rLi);
 		pktQpc = rLi.QuadPart;
 		if (mc::IsDebugSessionActive()) {
-			const bool rel = ((m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0);
-			mc::DebugDeepRecordRawPacket(pktQpc, rel ? m.lLastX : 0, rel ? m.lLastY : 0);
+			mc::DebugDeepRecordRawPacket(pktQpc, dx, dy);
 		}
 	}
 	int32_t curX = 0, curY = 0;
-	if (relMove) {
-		InterlockedExchangeAdd(&m_simDx, m.lLastX);
-		InterlockedExchangeAdd(&m_simDy, m.lLastY);
+	if (moved) {
+		InterlockedExchangeAdd(&m_simDx, dx);
+		InterlockedExchangeAdd(&m_simDy, dy);
 		uint32_t seq = m_rawSeq.load(std::memory_order_relaxed);
 		for (;;) {
 			if (seq & 1u) {
@@ -139,16 +151,16 @@ void RawInputThread::ObserveRawInputPacket(const RAWINPUT *ri)
 			if (m_rawSeq.compare_exchange_weak(seq, seq + 1u, std::memory_order_acq_rel, std::memory_order_relaxed))
 				break;
 		}
-		curX = m_rawX.load(std::memory_order_relaxed) + m.lLastX;
-		curY = m_rawY.load(std::memory_order_relaxed) + m.lLastY;
+		curX = m_rawX.load(std::memory_order_relaxed) + dx;
+		curY = m_rawY.load(std::memory_order_relaxed) + dy;
 		m_rawX.store(curX, std::memory_order_relaxed);
 		m_rawY.store(curY, std::memory_order_relaxed);
 		if (m_qpcFreq > 0 && pktQpc > 0) {
 			const int64_t dt = (m_pktQpc > 0) ? (pktQpc - m_pktQpc) : 0;
 			if (dt >= m_qpcFreq / 5000LL && dt <= (m_qpcFreq * 10LL) / 1000LL)
 				m_pktPeriodQpc = (m_pktPeriodQpc > 0) ? ((m_pktPeriodQpc * 7LL + dt) / 8LL) : dt;
-			m_lastDx = ((m_lastDx > 0 && m.lLastX < 0) || (m_lastDx < 0 && m.lLastX > 0)) ? 0 : m.lLastX;
-			m_lastDy = ((m_lastDy > 0 && m.lLastY < 0) || (m_lastDy < 0 && m.lLastY > 0)) ? 0 : m.lLastY;
+			m_lastDx = ((m_lastDx > 0 && dx < 0) || (m_lastDx < 0 && dx > 0)) ? 0 : dx;
+			m_lastDy = ((m_lastDy > 0 && dy < 0) || (m_lastDy < 0 && dy > 0)) ? 0 : dy;
 			m_pktQpc = pktQpc;
 		}
 		m_rawSeq.store(seq + 2u, std::memory_order_release);
