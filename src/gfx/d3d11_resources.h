@@ -236,16 +236,18 @@ struct PrivateDataStore {
 		if (!slot) return E_OUTOFMEMORY;
 		for (auto &e : slot->entries) {
 			if (memcmp(&e.guid, &guid, sizeof(GUID)) == 0) {
-				if (e.unk) { e.unk->Release(); e.unk = nullptr; }
+				IUnknown *const old = e.unk;
+				e.unk = nullptr;
 				e.bytes.clear();
 				if (flags & D3DSPD_IUNKNOWN) {
-					auto *u = const_cast<IUnknown *>(static_cast<const IUnknown *>(data));
-					u->AddRef();
-					e.unk = u;
+					e.unk = const_cast<IUnknown *>(static_cast<const IUnknown *>(data));
+					e.unk->AddRef();
 				} else if (size > 0u) {
 					const auto *p = static_cast<const uint8_t *>(data);
 					e.bytes.assign(p, p + size);
 				}
+				// Last: the store may hold the only reference to the very object being set again.
+				if (old) old->Release();
 				return D3D_OK;
 			}
 		}
@@ -270,8 +272,10 @@ struct PrivateDataStore {
 		for (const auto &e : slot->entries) {
 			if (memcmp(&e.guid, &guid, sizeof(GUID)) != 0) continue;
 			const DWORD need = e.unk ? static_cast<DWORD>(sizeof(IUnknown *)) : static_cast<DWORD>(e.bytes.size());
-			if (!data || *size < need) { *size = need; return D3DERR_MOREDATA; }
+			if (!data) { *size = need; return D3D_OK; } // Size query: *size is only an output here.
+			const bool fits = *size >= need;
 			*size = need;
+			if (!fits) return D3DERR_MOREDATA;
 			if (e.unk) {
 				e.unk->AddRef();
 				*static_cast<IUnknown **>(data) = e.unk;
@@ -641,6 +645,8 @@ public:
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
 	ID3D11ShaderResourceView *Srv() const { return m_srv; }
 	D11Surface9              *Surface(UINT face, UINT level) const { const UINT idx = face * m_levels + level; return (face < 6u && idx < m_surfs.size()) ? m_surfs[idx] : nullptr; }
+	// Unchecked, a level past the end lands on the next face.
+	D11Surface9              *AccessibleSurface(D3DCUBEMAP_FACES face, UINT level) const { return level < m_levels ? Surface(static_cast<UINT>(face), level) : nullptr; }
 	UINT                      Edge() const { return m_edge; }
 	UINT                      Levels() const { return m_levels; }
 	D3DFORMAT                 Format() const { return m_fmt; }

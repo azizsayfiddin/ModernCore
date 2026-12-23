@@ -2,6 +2,7 @@
 #include "d3d11_state_block.h"
 #include "../core/sentinel.h"
 
+#include <algorithm>
 #include <intrin.h>
 #include <string.h>
 
@@ -10,7 +11,7 @@ namespace mc::gfx {
 namespace {
 
 static constexpr D3DRENDERSTATETYPE kVertexRs[] = {
-	D3DRS_ZENABLE, D3DRS_FILLMODE, D3DRS_SHADEMODE, D3DRS_CULLMODE, D3DRS_FOGENABLE,
+	D3DRS_SHADEMODE, D3DRS_CULLMODE, D3DRS_FOGENABLE,
 	D3DRS_SPECULARENABLE, D3DRS_FOGCOLOR, D3DRS_FOGTABLEMODE, D3DRS_FOGSTART,
 	D3DRS_FOGEND, D3DRS_FOGDENSITY, D3DRS_RANGEFOGENABLE, D3DRS_CLIPPING, D3DRS_LIGHTING,
 	D3DRS_AMBIENT, D3DRS_FOGVERTEXMODE, D3DRS_COLORVERTEX, D3DRS_LOCALVIEWER,
@@ -29,12 +30,12 @@ static constexpr D3DRENDERSTATETYPE kPixelRs[] = {
 	D3DRS_ZENABLE, D3DRS_FILLMODE, D3DRS_SHADEMODE, D3DRS_ZWRITEENABLE,
 	D3DRS_ALPHATESTENABLE, D3DRS_LASTPIXEL, D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_ZFUNC,
 	D3DRS_ALPHAREF, D3DRS_ALPHAFUNC, D3DRS_DITHERENABLE, D3DRS_ALPHABLENDENABLE,
-	D3DRS_FOGENABLE, D3DRS_SPECULARENABLE, D3DRS_FOGCOLOR, D3DRS_FOGTABLEMODE,
 	D3DRS_FOGSTART, D3DRS_FOGEND, D3DRS_FOGDENSITY, D3DRS_STENCILENABLE,
 	D3DRS_STENCILFAIL, D3DRS_STENCILZFAIL, D3DRS_STENCILPASS, D3DRS_STENCILFUNC,
 	D3DRS_STENCILREF, D3DRS_STENCILMASK, D3DRS_STENCILWRITEMASK, D3DRS_TEXTUREFACTOR,
 	D3DRS_WRAP0, D3DRS_WRAP1, D3DRS_WRAP2, D3DRS_WRAP3, D3DRS_WRAP4, D3DRS_WRAP5,
-	D3DRS_WRAP6, D3DRS_WRAP7, D3DRS_COLORWRITEENABLE, D3DRS_BLENDOP,
+	D3DRS_WRAP6, D3DRS_WRAP7, D3DRS_WRAP8, D3DRS_WRAP9, D3DRS_WRAP10, D3DRS_WRAP11,
+	D3DRS_WRAP12, D3DRS_WRAP13, D3DRS_WRAP14, D3DRS_WRAP15, D3DRS_COLORWRITEENABLE, D3DRS_BLENDOP,
 	D3DRS_SCISSORTESTENABLE, D3DRS_SLOPESCALEDEPTHBIAS, D3DRS_ANTIALIASEDLINEENABLE,
 	D3DRS_TWOSIDEDSTENCILMODE, D3DRS_CCW_STENCILFAIL, D3DRS_CCW_STENCILZFAIL,
 	D3DRS_CCW_STENCILPASS, D3DRS_CCW_STENCILFUNC, D3DRS_COLORWRITEENABLE1,
@@ -78,7 +79,9 @@ void D11StateBlock9::InitStandardMask(D3DSTATEBLOCKTYPE type)
 		static constexpr D3DTEXTURESTAGESTATETYPE kPixelTss[] = {
 			D3DTSS_COLOROP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLORARG0,
 			D3DTSS_ALPHAOP, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAARG0,
-			D3DTSS_RESULTARG, D3DTSS_CONSTANT,
+			D3DTSS_RESULTARG, D3DTSS_CONSTANT, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS,
+			D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVMAT11,
+			D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVLOFFSET,
 		};
 		static constexpr D3DSAMPLERSTATETYPE kPixelSmp[] = {
 			D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_ADDRESSW, D3DSAMP_BORDERCOLOR,
@@ -395,6 +398,7 @@ void ProxyD3D11Device9::ResetLightStore()
 	for (uint32_t s = 0; s < 8u; ++s) m_hwLightOwner[s] = 0xFFFFFFFFu;
 	m_lightStore.clear();
 	m_lightStoreEn.clear();
+	m_displacedLights.clear();
 }
 
 void ProxyD3D11Device9::SetLightImpl(DWORD idx, const D3DLIGHT9 &light)
@@ -439,6 +443,11 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 	for (DWORD hw = 0; hw < 8u; ++hw) {
 		if (m_hwLightOwner[hw] == idx) { mapped = hw; break; }
 	}
+	if (mapped >= 8u) {
+		// Either it gets a slot below or it is being turned off.
+		const auto it = std::find(m_displacedLights.begin(), m_displacedLights.end(), idx);
+		if (it != m_displacedLights.end()) m_displacedLights.erase(it);
+	}
 	if (en) {
 		if (mapped < 8u) {
 			if (!m_lightEn[mapped]) {
@@ -452,7 +461,7 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		else {
 			for (DWORD s = 0; s < 8u; ++s) { if (m_hwLightOwner[s] == 0xFFFFFFFFu) { hw = s; break; } }
 		}
-		if (hw >= 8u) hw = 7u;
+		if (hw >= 8u) { hw = 7u; m_displacedLights.push_back(m_hwLightOwner[hw]); }
 		m_hwLightOwner[hw] = idx;
 		if (memcmp(&m_lights[hw], &m_lightStore[idx], sizeof(D3DLIGHT9)) != 0) {
 			m_lights[hw] = m_lightStore[idx];
@@ -464,6 +473,17 @@ void ProxyD3D11Device9::LightEnableImpl(DWORD idx, bool en)
 		}
 	} else if (mapped < 8u) {
 		m_hwLightOwner[mapped] = 0xFFFFFFFFu;
+		// The game still counts a displaced light as on, so the freed slot goes back to it.
+		if (const auto it = std::min_element(m_displacedLights.begin(), m_displacedLights.end()); it != m_displacedLights.end()) {
+			const DWORD back = *it;
+			m_displacedLights.erase(it);
+			m_hwLightOwner[mapped] = back;
+			if (memcmp(&m_lights[mapped], &m_lightStore[back], sizeof(D3DLIGHT9)) != 0) {
+				m_lights[mapped] = m_lightStore[back];
+				Cmd().Emit(CmdOp::SetLight, CmdSetLight{ mapped, m_lights[mapped] });
+			}
+			return;
+		}
 		if (m_lightEn[mapped]) {
 			m_lightEn[mapped] = false;
 			Cmd().Emit(CmdOp::LightEnable, CmdSetU32{ mapped, 0u });
