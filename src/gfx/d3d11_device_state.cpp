@@ -393,10 +393,16 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::GetTransform(D3DTRANSFORMSTATETYPE 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::MultiplyTransform(D3DTRANSFORMSTATETYPE state, CONST D3DMATRIX *mat)
 {
 	if (!mat) return D3DERR_INVALIDCALL;
+	ApiLockGuard lock(&m_apiLock);
 	D3DMATRIX cur{};
 	GetTransform(state, &cur);
 	const D3DMATRIX next = Mul4x4(*mat, cur);
-	return SetTransform(state, &next);
+	// Unlike SetTransform, D3D9 multiplies the live matrix even while a state block is being recorded.
+	D11StateBlock9 *const recording = m_recordingSb;
+	m_recordingSb = nullptr;
+	const HRESULT hr = SetTransform(state, &next);
+	m_recordingSb = recording;
+	return hr;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::SetViewport(CONST D3DVIEWPORT9 *vp)
