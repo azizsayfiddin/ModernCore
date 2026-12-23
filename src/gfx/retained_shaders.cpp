@@ -75,7 +75,76 @@ Texture2D                        g_texEnv      : register(t5);
 StructuredBuffer<GpuMotionDelta> g_motions     : register(t7);
 SamplerState                     g_smpLinear   : register(s0);
 
-struct VsOut { float4 pos : SV_POSITION; float4 color : COLOR0; float2 uv0 : TEXCOORD0; float fog : TEXCOORD1; nointerpolation uint texSlice : TEXCOORD2; nointerpolation uint flags : TEXCOORD3; nointerpolation float alphaRef : TEXCOORD4; float4 envTc : TEXCOORD5; float3 specCol : TEXCOORD6; };
+struct WorldEmitter {
+	float4 posInvR2;
+	float4 rgbSpot;
+	float4 dir;
+};
+cbuffer WorldLightCB : register(b5) {
+	float4 worldGrid;
+	uint4 cellMasks[256];
+	WorldEmitter emitters[128];
+};
+
+struct WorldSurface {
+	float3 relPos : TEXCOORD7;
+	float3 normal : TEXCOORD8;
+	nointerpolation float3 response : TEXCOORD9;
+};
+
+WorldSurface WorldSurfaceFor(GpuDrawItem d, float3 posRel, float3 normal, float3 tint)
+{
+	WorldSurface s = (WorldSurface)0;
+	const uint worldLit = (1u << 21u) | 4u; // kWorldLightBit and rpGEOMETRYLIGHT
+	if ((d.flags & worldLit) == worldLit) {
+		s.relPos = posRel;
+		bool hasNormal = (d.flags & (1u << 22u)) != 0u; // kWorldNormalBit
+		s.normal = hasNormal ? normal : 0.0f;
+		float gain = 1.0f;
+		if (d.flags & 512u)
+			gain = f16tof32(hasNormal ? (d.envPack.w & 0xFFFFu) : (d.envPack.w >> 16u));
+		s.response = tint * max(gain, 0.0f);
+	}
+	return s;
+}
+
+float4 ShadeWorld(float4 base, WorldSurface surface)
+{
+	// Derivatives of perspective-correct position recover the face normal of prelit roads with no normals.
+	float3 face = cross(ddx(surface.relPos), ddy(surface.relPos));
+	[branch] if (!any(surface.response)) return base;
+	float2 cell = ((camPosDn.xy - worldGrid.xy) + surface.relPos.xy) * worldGrid.zw;
+	[branch] if (any(cell < 0.f) || any(cell >= 16.f)) return base;
+	uint idx = (uint)cell.y * 16u + (uint)cell.x;
+	uint4 masks = cellMasks[idx];
+	[branch] if (!any(masks)) return base;
+	float3 n = surface.normal;
+	if (dot(n,n) < 1e-8f) n = dot(face, surface.relPos) > 0.f ? -face : face;
+	n *= rsqrt(max(dot(n,n), 1e-20f));
+	float3 sum = 0.f;
+	uint offset = 0u;
+	[loop] while (any(masks)) {
+		uint candidates = masks.x;
+		[loop] while (candidates != 0u) {
+			uint k = offset + firstbitlow(candidates);
+			candidates &= candidates - 1u;
+			float4 light = emitters[k].posInvR2;
+			float3 delta = (light.xyz - camPosDn.xyz) - surface.relPos;
+			float d2 = dot(delta, delta);
+			float falloff = saturate(1.f - d2 * light.w);
+			float3 toLight = delta * rsqrt(max(d2, 1e-12f));
+			float4 rgbSpot = emitters[k].rgbSpot;
+			float cone = rgbSpot.w > 0.f ? saturate(-2.f * dot(toLight, emitters[k].dir.xyz) - 1.f) : 1.f;
+			sum += rgbSpot.rgb * (saturate(dot(n,toLight)) * cone * falloff * falloff);
+		}
+		masks = uint4(masks.yzw, 0u);
+		offset += 32u;
+	}
+	base.rgb = saturate(base.rgb + 0.45f * surface.response * sum);
+	return base;
+}
+
+struct VsOut { WorldSurface surface; float4 pos : SV_POSITION; float4 color : COLOR0; float2 uv0 : TEXCOORD0; float fog : TEXCOORD1; nointerpolation uint texSlice : TEXCOORD2; nointerpolation uint flags : TEXCOORD3; nointerpolation float alphaRef : TEXCOORD4; float4 envTc : TEXCOORD5; float3 specCol : TEXCOORD6; };
 
 float4 UnpackRgba8(uint p)
 {
@@ -216,6 +285,7 @@ VsOut VsRetainedRigid(RigidVsIn inp)
 	o.envTc   = envTc;
 	o.specCol = specCol;
 
+	o.surface = WorldSurfaceFor(d, posRel, nW, mCol.rgb);
 	o.uv0 = inp.uv0;
 
 	float fogF = 1.0f;
@@ -250,13 +320,14 @@ VsOut VsRetainedMerged(MergedVsIn inp)
 }
 
 struct VsOutOpaque {
+	WorldSurface surface;
 	float4 pos                   : SV_POSITION;
 	float4 color                 : COLOR0;
 	float3 uvFog                 : TEXCOORD0;
 	nointerpolation uint texSlice : TEXCOORD2;
 };
 
-struct VsOutCutout { float4 pos : SV_POSITION; float4 color : COLOR0; float3 uvFog : TEXCOORD0; nointerpolation uint texSlice : TEXCOORD2; nointerpolation float alphaRef : TEXCOORD3; };
+struct VsOutCutout { WorldSurface surface; float4 pos : SV_POSITION; float4 color : COLOR0; float3 uvFog : TEXCOORD0; nointerpolation uint texSlice : TEXCOORD2; nointerpolation float alphaRef : TEXCOORD3; };
 
 VsOutOpaque VsRetainedMergedOpaque(MergedVsIn inp)
 {
@@ -281,6 +352,7 @@ VsOutOpaque VsRetainedMergedOpaque(MergedVsIn inp)
 	if (d.flags & 2u) vCol.rgb = lerp(vCol.rgb, UnpackRgba8(v1.y).rgb, camPosDn.w);
 	float4 mCol = UnpackRgba8(d.matColor);
 	VsOutOpaque o;
+	o.surface = WorldSurfaceFor(d, posRel, nW, mCol.rgb);
 	o.pos = clip;
 	if (isLit) {
 		float ndotl = max(dot(nW, -sunDirFlags.xyz), 0.0f);
@@ -306,6 +378,7 @@ VsOutCutout VsRetainedMergedCutout(MergedVsIn inp)
 	VsOutOpaque b = VsRetainedMergedOpaque(inp);
 	GpuDrawItem d = g_draws[inp.vertDraw.y];
 	VsOutCutout o;
+	o.surface = b.surface;
 	o.pos = b.pos; o.color = b.color; o.uvFog = b.uvFog; o.texSlice = b.texSlice;
 	// Bit 19 (524288u) = dual-pass alpha-less test (discard alpha >= alphaRef); encode as 2.0 + alphaRef (#169).
 	o.alphaRef = (d.flags & 524288u) ? (2.0f + d.alphaRef) : ((d.flags & 8u) ? d.alphaRef : -1.0f);
@@ -314,7 +387,8 @@ VsOutCutout VsRetainedMergedCutout(MergedVsIn inp)
 
 float4 FinishPs(VsOut inp, float4 tex)
 {
-	float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color;
+	float4 shaded = ShadeWorld(inp.color, inp.surface);
+	float4 col = (inp.flags & 1u) ? (tex * shaded) : shaded;
 	float fw = fwidth(col.a);
 	if (inp.flags & 524288u) { if (col.a >= inp.alphaRef || col.a <= 0.0039f) discard; }
 	else if (inp.flags & 8u) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
@@ -325,7 +399,8 @@ float4 FinishPs(VsOut inp, float4 tex)
 
 float4 FinishPsOpaque(VsOut inp, float4 tex)
 {
-	float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color;
+	float4 shaded = ShadeWorld(inp.color, inp.surface);
+	float4 col = (inp.flags & 1u) ? (tex * shaded) : shaded;
 	if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog));
 	col.rgb = saturate(col.rgb) * motionParams.yzw;
 	return col;
@@ -333,7 +408,8 @@ float4 FinishPsOpaque(VsOut inp, float4 tex)
 
 float4 PsRetainedArray(VsOut inp) : SV_TARGET { return FinishPs(inp, (inp.flags & 1u) ? g_texArray.Sample(g_smpLinear, float3(inp.uv0, (float)inp.texSlice)) : float4(1, 1, 1, 1)); }
 float4 PsRetainedSingle(VsOut inp) : SV_TARGET { return FinishPs(inp, (inp.flags & 1u) ? g_texSingle.Sample(g_smpLinear, inp.uv0) : float4(1, 1, 1, 1)); }
-float4 FinishPsMsaa(VsOut inp, float4 tex) { float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color; if (inp.flags & 524288u) { if (col.a >= inp.alphaRef || col.a <= 0.0039f) discard; } else if ((inp.flags & 8u) && col.a <= inp.alphaRef) discard; if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog)); col.rgb = saturate(col.rgb) * motionParams.yzw; return col; }
+float4 FinishPsMsaa(VsOut inp, float4 tex) { float4 shaded = ShadeWorld(inp.color, inp.surface);
+	float4 col = (inp.flags & 1u) ? (tex * shaded) : shaded; if (inp.flags & 524288u) { if (col.a >= inp.alphaRef || col.a <= 0.0039f) discard; } else if ((inp.flags & 8u) && col.a <= inp.alphaRef) discard; if (inp.flags & 16u) col.rgb = lerp(fogColor.rgb, col.rgb, saturate(inp.fog)); col.rgb = saturate(col.rgb) * motionParams.yzw; return col; }
 float4 PsRetainedArrayMsaa(VsOut inp, uint sid : SV_SampleIndex) : SV_TARGET { float2 uv = EvaluateAttributeAtSample(inp.uv0, sid); return FinishPsMsaa(inp, (inp.flags & 1u) ? g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) : float4(1, 1, 1, 1)); }
 float4 PsRetainedSingleMsaa(VsOut inp, uint sid : SV_SampleIndex) : SV_TARGET { float2 uv = EvaluateAttributeAtSample(inp.uv0, sid); return FinishPsMsaa(inp, (inp.flags & 1u) ? g_texSingle.Sample(g_smpLinear, uv) : float4(1, 1, 1, 1)); }
 
@@ -347,14 +423,14 @@ float4 PsRetainedArrayOpaque(VsOut inp) : SV_TARGET
 [earlydepthstencil]
 float4 PsRetainedArrayMergedOpaque(VsOutOpaque inp) : SV_TARGET
 {
-	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * inp.color;
+	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * ShadeWorld(inp.color, inp.surface);
 	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
 	return col;
 }
 
 float4 PsRetainedArrayMergedCutout(VsOutCutout inp) : SV_TARGET
 {
-	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * inp.color;
+	float4 col = g_texArray.Sample(g_smpLinear, float3(inp.uvFog.xy, (float)inp.texSlice)) * ShadeWorld(inp.color, inp.surface);
 	float fw = fwidth(col.a);
 	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
 	else if (inp.alphaRef >= 0.0f) { if (col.a <= inp.alphaRef) discard; if (inp.alphaRef > 0.05f && inp.alphaRef < 0.45f && fw > 1e-4f) col.a *= saturate((col.a - inp.alphaRef) / fw); }
@@ -364,7 +440,7 @@ float4 PsRetainedArrayMergedCutout(VsOutCutout inp) : SV_TARGET
 float4 PsRetainedArrayMergedCutoutMsaa(VsOutCutout inp, uint sid : SV_SampleIndex) : SV_TARGET
 {
 	float2 uv = EvaluateAttributeAtSample(inp.uvFog, sid).xy;
-	float4 col = g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) * inp.color;
+	float4 col = g_texArray.Sample(g_smpLinear, float3(uv, (float)inp.texSlice)) * ShadeWorld(inp.color, inp.surface);
 	if (inp.alphaRef >= 2.0f) { float refLess = inp.alphaRef - 2.0f; if (col.a >= refLess || col.a <= 0.0039f) discard; }
 	else if (inp.alphaRef >= 0.0f && col.a <= inp.alphaRef) discard;
 	col.rgb = saturate(lerp(fogColor.rgb, col.rgb, inp.uvFog.z)) * motionParams.yzw;
@@ -380,7 +456,8 @@ float4 PsRetainedSingleOpaque(VsOut inp) : SV_TARGET
 
 float4 FinishPsCar(VsOut inp, float4 tex)
 {
-	float4 col = (inp.flags & 1u) ? (tex * inp.color) : inp.color;
+	float4 shaded = ShadeWorld(inp.color, inp.surface);
+	float4 col = (inp.flags & 1u) ? (tex * shaded) : shaded;
 	if (inp.flags & 8u) { if (col.a <= inp.alphaRef) discard; }
 	if (inp.flags & (128u | 65536u | 131072u)) {
 		float q = (inp.envTc.z >= 0.0f) ? max(inp.envTc.z, 1e-6f) : min(inp.envTc.z, -1e-6f);
@@ -516,6 +593,7 @@ VsOut VsRetainedSkinned(SkinnedVsIn inp)
 	o.alphaRef = d.alphaRef;
 	o.envTc    = float4(0.0f, 0.0f, 1.0f, 0.0f);
 	o.specCol  = float3(0.0f, 0.0f, 0.0f);
+	o.surface  = (WorldSurface)0;
 	return o;
 }
 

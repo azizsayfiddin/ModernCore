@@ -154,6 +154,12 @@ constexpr uintptr_t kLightAmbient              = 0x00C886E8u; // RpLight *pAmbie
 constexpr uintptr_t kLightDirect               = 0x00C886ECu; // RpLight *pDirect
 constexpr uintptr_t kLightExtraDirs            = 0x00C886F0u; // RpLight *pExtraDirectionals[6] (point lights near an entity)
 
+// CPointLights::GenerateLightsAffectingObject: live array references, including limit-adjusted clients.
+constexpr uintptr_t kPointLightAdd            = 0x007000E0u; // CPointLights::AddLight
+constexpr uintptr_t kPointLightPosLoad        = 0x006FFBFEu; // fld [esi + aLights.pos.x]
+constexpr uintptr_t kPointLightTypeLoad       = 0x006FFBE6u; // mov cl, [esi + aLights.type]
+constexpr uintptr_t kPointLightCountLoad      = 0x006FFE4Bu; // mov ecx, [NumLights]
+
 // RenderWare leaf pipelines & geometry lifecycle
 constexpr uintptr_t kEntityCreateRwObject      = 0x00533D30u;
 constexpr uintptr_t kEntityAttachToRwObject    = 0x00533ED0u;

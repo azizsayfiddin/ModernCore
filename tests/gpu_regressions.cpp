@@ -162,6 +162,15 @@ bool InitRetainedTestShaders(ID3D11Device *dev, mc::gfx::RetainedShaders &rsh)
 	if (FAILED(dev->CreatePixelShader(psDxbc.data(), psDxbc.size(), nullptr, &rsh.psSingle))) return false;
 	if (FAILED(dev->CreatePixelShader(psMsDxbc.data(), psMsDxbc.size(), nullptr, &rsh.psSingleMsaa))) return false;
 	if (FAILED(dev->CreatePixelShader(psMergedOpDxbc.data(), psMergedOpDxbc.size(), nullptr, &rsh.psArrayMergedOpaque))) return false;
+	std::vector<uint8_t> vsMergedCutoutDxbc;
+	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "VsRetainedMergedCutout", "vs_5_0", vsMergedCutoutDxbc)) return false;
+	if (FAILED(dev->CreateVertexShader(vsMergedCutoutDxbc.data(), vsMergedCutoutDxbc.size(), nullptr, &rsh.vsMergedCutout))) return false;
+	std::vector<uint8_t> psArrayMergedCutoutDxbc;
+	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "PsRetainedArrayMergedCutout", "ps_5_0", psArrayMergedCutoutDxbc)) return false;
+	if (FAILED(dev->CreatePixelShader(psArrayMergedCutoutDxbc.data(), psArrayMergedCutoutDxbc.size(), nullptr, &rsh.psArrayMergedCutout))) return false;
+	std::vector<uint8_t> psArrayMergedCutoutMsaaDxbc;
+	if (!mc::gfx::CompileHlsl(all.data(), all.size(), "PsRetainedArrayMergedCutoutMsaa", "ps_5_0", psArrayMergedCutoutMsaaDxbc)) return false;
+	if (FAILED(dev->CreatePixelShader(psArrayMergedCutoutMsaaDxbc.data(), psArrayMergedCutoutMsaaDxbc.size(), nullptr, &rsh.psArrayMergedCutoutMsaa))) return false;
 	const D3D11_INPUT_ELEMENT_DESC il[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D11_INPUT_PER_VERTEX_DATA,   0 },
 		{ "NORMAL",   0, DXGI_FORMAT_R32_UINT,        0, 12, D3D11_INPUT_PER_VERTEX_DATA,   0 },
@@ -1347,30 +1356,42 @@ void TestSuiteI_MergedOpaqueVertexAlpha(ID3D11Device *dev, ID3D11DeviceContext *
 	fcb.motionParams[1] = 1.0f; fcb.motionParams[2] = 1.0f; fcb.motionParams[3] = 1.0f;
 	ctx->UpdateSubresource(cbFrame, 0, nullptr, &fcb, 0, 0);
 
-	auto renderAndReadAlpha = [&](bool mergedOpaque, uint32_t flags, uint32_t matColor) -> uint8_t {
+	ID3D11Texture2D *msTex = nullptr;
+	ID3D11RenderTargetView *msRtv = nullptr;
+	td.SampleDesc.Count = 4;
+	Check(SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &msTex)) && SUCCEEDED(dev->CreateRenderTargetView(msTex, nullptr, &msRtv)),
+	      "SuiteI: MSAA4x world target");
+
+	auto renderQuad = [&](bool merged, uint32_t flags, uint32_t matColor, ID3D11Buffer *world, float cameraX = 0.f,
+	                      bool cutout = false, bool msaa = false, float ref = 0.f) {
+		ID3D11RenderTargetView *target = msaa ? msRtv : rtv;
+		fcb.camPosDn[0] = cameraX;
+		ctx->UpdateSubresource(cbFrame, 0, nullptr, &fcb, 0, 0);
 		TestGpuDrawItem item{};
 		item.worldRow0[0] = 1.0f; item.worldRow1[1] = 1.0f; item.worldRow2[2] = 1.0f;
 		item.texSlice = 0u;
 		item.matColor = matColor;
 		item.flags    = flags;
+		item.alphaRef = ref;
 		ctx->UpdateSubresource(drawBuf, 0, nullptr, &item, 0, 0);
 
 		const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 		const D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(W), static_cast<float>(H), 0, 1 };
 		ctx->ClearState();
-		ctx->ClearRenderTargetView(rtv, clear);
-		ctx->OMSetRenderTargets(1, &rtv, nullptr);
+		ctx->ClearRenderTargetView(target, clear);
+		ctx->OMSetRenderTargets(1, &target, nullptr);
 		ctx->RSSetViewports(1, &vp);
 		ctx->RSSetState(rs);
 		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetConstantBuffers(0, 1, &cbFrame);
 		ctx->PSSetConstantBuffers(0, 1, &cbFrame);
-		if (mergedOpaque) {
+		ctx->PSSetConstantBuffers(mc::gfx::kWorldLightSlot, 1, &world);
+		if (merged) {
 			ctx->IASetInputLayout(rsh.ilMerged);
 			UINT str = 8u, off = 0u;
 			ctx->IASetVertexBuffers(0, 1, &mergedVb, &str, &off);
-			ctx->VSSetShader(rsh.vsMergedOpaque, nullptr, 0);
-			ctx->PSSetShader(rsh.psArrayMergedOpaque, nullptr, 0);
+			ctx->VSSetShader(cutout ? rsh.vsMergedCutout : rsh.vsMergedOpaque, nullptr, 0);
+			ctx->PSSetShader(cutout ? (msaa ? rsh.psArrayMergedCutoutMsaa : rsh.psArrayMergedCutout) : rsh.psArrayMergedOpaque, nullptr, 0);
 			ctx->VSSetShaderResources(0, 1, &drawSrv);
 			ctx->VSSetShaderResources(4, 1, &megaVbSrv);
 			ctx->PSSetShaderResources(2, 1, &arrSrv);
@@ -1384,12 +1405,17 @@ void TestSuiteI_MergedOpaqueVertexAlpha(ID3D11Device *dev, ID3D11DeviceContext *
 			ctx->IASetVertexBuffers(0, 2, vbs, strs, offs);
 			ctx->IASetIndexBuffer(rigidIb, DXGI_FORMAT_R16_UINT, 0);
 			ctx->VSSetShader(rsh.vsRigid, nullptr, 0);
-			ctx->PSSetShader(rsh.psSingle, nullptr, 0);
+			ctx->PSSetShader(msaa ? rsh.psSingleMsaa : rsh.psSingle, nullptr, 0);
 			ctx->VSSetShaderResources(0, 1, &drawSrv);
 			ctx->DrawIndexedInstanced(6, 1, 0, 0, 0);
 		}
+		if (msaa) ctx->ResolveSubresource(rtTex, 0, msTex, 0, td.Format);
 		std::vector<Rgba8> px;
 		Check(ReadbackTex2D(dev, ctx, rtTex, W, H, px) && !px.empty(), "SuiteI: ReadbackTex2D failed");
+		return px;
+	};
+	auto renderAndReadAlpha = [&](bool mergedOpaque, uint32_t flags, uint32_t matColor) -> uint8_t {
+		auto px = renderQuad(mergedOpaque, flags, matColor, nullptr);
 		return px.empty() ? 0u : px[8u * W + 8u].a;
 	};
 
@@ -1409,12 +1435,93 @@ void TestSuiteI_MergedOpaqueVertexAlpha(ID3D11Device *dev, ID3D11DeviceContext *
 	Check(abs(static_cast<int>(rigidLitNoPrelitA) - 192) <= 2,
 	      "SuiteI: VsRetainedRigid lit without prelit must use mCol.a (~192, got %u)", rigidLitNoPrelitA);
 
+	// 100 m quad, all four vertices outside the sphere. The light must still reach the interior.
+	mc::gfx::WorldLightGrid grid{};
+	grid.xy[0] = -16.f; grid.xy[1] = -16.f; grid.xy[2] = .5f; grid.xy[3] = .5f;
+	for (auto &mask : grid.cells) mask[0] = 1u;
+	auto &light = grid.lights[0];
+	light.posInvR2[0] = .625f; light.posInvR2[1] = -.625f; light.posInvR2[2] = 8.f; light.posInvR2[3] = 1.f / 25.f;
+	light.rgbSpot[1] = .8f;
+	D3D11_BUFFER_DESC worldDesc{sizeof(grid), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+	ID3D11Buffer *world = nullptr;
+	Check(SUCCEEDED(dev->CreateBuffer(&worldDesc, nullptr, &world)), "create world light constant buffer");
+	if (world) {
+		constexpr uint32_t lit = 4u | 32u;
+		constexpr uint32_t spatial = lit | mc::gfx::kWorldLightBit;
+		for (bool merged : {false,true}) {
+			auto sample = [&](uint32_t flags, float cameraX = 0.f, bool cutout = false, bool msaa = false, float threshold = 0.f) {
+				ctx->UpdateSubresource(world, 0, nullptr, &grid, 0, 0);
+				auto pixels = renderQuad(merged, flags, 0xC0FFFFFFu, world, cameraX, cutout, msaa, threshold);
+				if (pixels.size() != W * H) pixels.resize(W * H);
+				return pixels;
+			};
+			const auto ref = sample(lit);
+			const auto on = sample(spatial);
+			const auto shifted = sample(spatial, 1.25f);
+			const unsigned j = 8u * W + 8u;
+			Check(on[j].g > on[j+2u].g + 5 && on[j+2u].g > ref[j].g + 2, "point light must reach the interior with a radial falloff");
+			Check(on[j+5u].g == ref[j+5u].g, "point light outside radius");
+			Check(on[j].r == ref[j].r && on[j].b == ref[j].b && on[j].a == ref[j].a, "local light altered alpha or unrelated channel");
+			Check(std::abs(int(on[j].g)-int(shifted[j-1u].g)) <= 1, "lighting moved with camera");
+			Check(sample(spatial | mc::gfx::kWorldNormalBit)[j].g > ref[j].g + 10, "vertex normal lighting missing");
+			Check(sample(spatial | 512u)[j].g == sample(lit | 512u)[j].g, "zero material response must stay dark");
+			for (bool msaa : {false, true}) {
+				if (msaa && !msRtv) continue;
+				const auto pass = sample(spatial | 8u, 0.f, true, msaa, .25f);
+				const auto reject = sample(spatial | 8u, 0.f, true, msaa, .5f);
+				Check(std::abs(int(pass[j].g) - int(on[j].g)) <= 2 && pass[j].a == on[j].a, "cutout lost light or alpha");
+				Check(!reject[j].a && !reject[j].g, "world light bypassed alpha discard");
+			}
+			fcb.fogParams[0] = 9.f; fcb.fogParams[1] = 1.f;
+			Check(sample(spatial | 16u)[j].g == 0, "world light must be applied before fog");
+			fcb.fogParams[0] = fcb.fogParams[1] = 0.f;
+			light.posInvR2[2] = 12.f;
+			Check(sample(spatial)[j].g == ref[j].g, "light on the far side of a wall leaked through");
+			light.posInvR2[2] = 8.f; light.rgbSpot[3] = 1.f; light.dir[2] = -1.f;
+			Check(sample(spatial)[j].g == ref[j].g, "backwards spotlight");
+			light.dir[2] = 1.f;
+			Check(sample(spatial)[j].g > ref[j].g + 10, "forward spotlight missing");
+			light.rgbSpot[3] = 0.f; light.dir[2] = 0.f;
+			const float saved = light.posInvR2[1];
+			light.posInvR2[1] += 96.f;
+			Check(sample(spatial)[j].g == ref[j].g, "distant intersection inherited light");
+			light.posInvR2[1] = saved;
+			// A second light in slot 31 illuminates the far side of the same mesh independently.
+			auto &second = grid.lights[31];
+			second = light;
+			second.posInvR2[0] += 7.5f;
+			second.rgbSpot[1] = 0.f;
+			second.rgbSpot[2] = .8f;
+			for (auto &mask : grid.cells) mask[0] = 0x80000001u;
+			const auto two = sample(spatial);
+			Check(two[j].g == on[j].g && two[j].b == ref[j].b, "second light contaminated the near surface");
+			Check(two[j+6u].b > ref[j+6u].b + 10 && two[j+6u].g == ref[j+6u].g, "last native light slot missing or first light leaked");
+			for (unsigned slot : {32u, 63u, 64u, 95u, 96u, 127u}) {
+				grid.lights[slot] = second;
+				for (auto &mask : grid.cells) {
+					mask[0] = 1u;
+					mask[slot / 32u] = 1u << (slot % 32u);
+				}
+				const auto overflow = sample(spatial);
+				Check(overflow[j].g == on[j].g && overflow[j+6u].b == two[j+6u].b,
+				      "world-light overflow page %u was lost or double-counted", slot);
+				for (auto &mask : grid.cells) mask[slot / 32u] = 0u;
+			}
+			for (auto &mask : grid.cells) mask[0] = 0u;
+			Check(sample(spatial)[j].g == ref[j].g, "stale point light");
+			for (auto &mask : grid.cells) mask[0] = 1u;
+			std::printf("World light (%s): off=%u near=%u mid=%u far=%u translated=%u\n", merged ? "merged" : "rigid",
+			            ref[j].g, on[j].g, on[j+2u].g, on[j+5u].g, shifted[j-1u].g);
+		}
+		world->Release();
+	}
+
 	ctx->ClearState();
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(rs); rel(drawSrv); rel(drawBuf); rel(cbFrame);
 	rel(mergedVb); rel(idVb); rel(rigidIb); rel(rigidVb);
 	rel(megaVbSrv); rel(megaVbRaw); rel(smp); rel(arrSrv); rel(arrTex);
-	rel(rtv); rel(rtTex);
+	rel(msRtv); rel(msTex); rel(rtv); rel(rtTex);
 }
 
 } // namespace
@@ -1445,6 +1552,9 @@ int main()
 		TestSuiteI_MergedOpaqueVertexAlpha(dev, ctx, retSh);
 	}
 
+	if (retSh.vsMergedCutout) retSh.vsMergedCutout->Release();
+	if (retSh.psArrayMergedCutout) retSh.psArrayMergedCutout->Release();
+	if (retSh.psArrayMergedCutoutMsaa) retSh.psArrayMergedCutoutMsaa->Release();
 	if (retSh.ilMerged) retSh.ilMerged->Release();
 	if (retSh.psArrayMergedOpaque) retSh.psArrayMergedOpaque->Release();
 	if (retSh.vsMergedOpaque) retSh.vsMergedOpaque->Release();
@@ -1462,6 +1572,6 @@ int main()
 		fprintf(stderr, "gpu_regressions: FAILED (%d errors)\n", g_fails);
 		return 1;
 	}
-	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog + Skinned PointLights + HBAO)\n");
+	printf("gpu_regressions: PASS (FfpDispatch + Prelight Day/Night + Fog 30/100/160m + MSAA4x Cutout + Radar Stencil + Gamma LUT + Persp W-Fog + Skinned PointLights + HBAO + World Lights)\n");
 	return 0;
 }
