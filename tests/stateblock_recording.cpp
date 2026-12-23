@@ -84,6 +84,62 @@ float ViewX(Device *dev)
 	return m._41;
 }
 
+void FaultOnce()
+{
+	if (!g_armed) return;
+	g_armed = false;
+	RaiseException(0xE0001234u, 0, 0, nullptr);
+}
+
+// No objects here: a function with __try cannot unwind them.
+bool ApplyFaults(IDirect3DStateBlock9 *block)
+{
+	__try {
+		block->Apply();
+	} __except (GetExceptionCode() == 0xE0001234u ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		return true;
+	}
+	return false;
+}
+
+// The caller catches a fault inside Apply and goes on using the device.
+void TestFault(DWORD flags, const char *name)
+{
+	std::printf("[%s]\n", name);
+	auto *dev = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, flags);
+	auto *cmd = new FrameCmdBuffer;
+	cmd->Reset(1);
+	Record(Fixture{}, dev, cmd);
+	IDirect3DStateBlock9 *saved = nullptr, *recorded = nullptr;
+	const D3DMATRIX one = View(1.0f), two = View(2.0f);
+	dev->SetTransform(D3DTS_VIEW, &one);
+	if (SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &saved)) && saved) {
+		dev->SetTransform(D3DTS_VIEW, &two);
+		dev->SetRetainedCallbacks(FaultOnce, nullptr);
+		g_armed = true;
+		Check(ApplyFaults(saved) && !g_armed, "the fault reaches the caller");
+		dev->SetRetainedCallbacks(nullptr, nullptr);
+		g_dev = dev;
+		g_nested = E_FAIL;
+		HANDLE thread = CreateThread(nullptr, 0, BeginThread, nullptr, 0, nullptr);
+		const bool free = thread && WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0;
+		Check(free && g_nested == D3D_OK, "another thread can lock the device and start a recording");
+		if (!free) ExitProcess(9); // It still waits for the lock, nothing below can run.
+		CloseHandle(thread);
+		Check(SUCCEEDED(dev->EndStateBlock(nullptr)), "and it can be finished");
+		Check(SUCCEEDED(dev->BeginStateBlock()) && SUCCEEDED(dev->EndStateBlock(&recorded)) && recorded, "recording works again");
+		if (recorded) recorded->Release();
+		Check(SUCCEEDED(saved->Apply()) && ViewX(dev) == 1.0f, "and so does Apply");
+		saved->Release();
+	} else {
+		Check(false, "a block to apply");
+	}
+	cmd->ReleaseRetained();
+	Record(Fixture{}, dev, nullptr);
+	delete cmd;
+	dev->Release();
+}
+
 // A recording may start from a callback inside Capture, CreateStateBlock and Apply.
 void TestCallbacks(Device *dev)
 {
@@ -153,6 +209,8 @@ int main()
 	recorded->Release();
 	saved->Release();
 	TestCallbacks(dev);
+	TestFault(0, "single-threaded device");
+	TestFault(D3DCREATE_MULTITHREADED, "multithreaded device");
 	cmd->ReleaseRetained();
 	Record(Fixture{}, dev, nullptr);
 	delete cmd;

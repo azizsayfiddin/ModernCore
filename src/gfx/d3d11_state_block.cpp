@@ -312,11 +312,32 @@ HRESULT ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 
 HRESULT ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 {
-	ApiLockGuard lock(&m_apiLock);
-	// The setters below would write this block into the one being recorded.
-	if (m_recordingSb) return D3DERR_INVALIDCALL;
+	CRITICAL_SECTION *cs = m_apiLock.enabled ? &m_apiLock.cs : nullptr;
+	if (cs) EnterCriticalSection(cs);
+	const LONG depth       = cs ? cs->RecursionCount : 0;
 	const bool wasApplying = m_applyingSb;
-	m_applyingSb = true; // They also run flush callbacks, which must not start a recording halfway.
+	HRESULT hr = D3DERR_INVALIDCALL;
+	// A flush callback can fault and be caught by the caller. This build has no unwinding, so neither
+	// the flag nor the locks taken further in would be given back.
+	__try {
+		// The setters would write this block into the one being recorded.
+		if (!m_recordingSb) {
+			m_applyingSb = true; // They also run flush callbacks, which must not start a recording halfway.
+			ApplyStateLocked(in);
+			hr = D3D_OK;
+		}
+	} __finally {
+		m_applyingSb = wasApplying;
+		if (cs) {
+			while (cs->RecursionCount > depth) LeaveCriticalSection(cs);
+			LeaveCriticalSection(cs);
+		}
+	}
+	return hr;
+}
+
+void ProxyD3D11Device9::ApplyStateLocked(const StateSnapshot &in)
+{
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(in.rsMask, s) && m_rs[s] != in.rs[s])
 			SetRenderState(static_cast<D3DRENDERSTATETYPE>(s), in.rs[s]);
@@ -387,8 +408,6 @@ HRESULT ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 	};
 	applyBoolMask(in.vsConstBMask, in.vsConstB, m_vsConstB, false);
 	applyBoolMask(in.psConstBMask, in.psConstB, m_psConstB, true);
-	m_applyingSb = wasApplying;
-	return D3D_OK;
 }
 
 void ProxyD3D11Device9::ResetLightStore()

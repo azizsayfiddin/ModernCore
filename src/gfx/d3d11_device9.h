@@ -553,6 +553,7 @@ public:
 
 	HRESULT CaptureState(StateSnapshot &out);
 	HRESULT ApplyState(const StateSnapshot &in);
+	void ApplyStateLocked(const StateSnapshot &in);
 
 private:
 	HRESULT CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller);
