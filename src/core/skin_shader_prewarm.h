@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace mc::gfx {
+namespace mc {
 
 // RenderWare builds one skinning vertex shader per number of lights reaching the ped, and only when a ped is
 // first drawn with that number. The number is part of the 32-bit key, so the missing ones can be named early.
@@ -50,23 +50,25 @@ struct RwVertexShaderCache {
 	GetFn                      get;
 };
 
+const RwVertexShaderCache *GetRwSkinShaderCache();
+
 // Builds at most one missing shader per call, on the thread that owns RenderWare.
 class SkinShaderPrewarm {
 public:
 	// Returns true when a shader was requested. 'received' counts the shaders our device was asked to create:
 	// other mods put their own device in front of RW, so its pointer does not tell whose device it is.
-	bool Step(const RwVertexShaderCache &cache, const uint32_t &received, bool compilerIdle)
+	template <typename Request>
+	bool Step(const RwVertexShaderCache &cache, const uint32_t &received, Request request)
 	{
 		const uint32_t count = *cache.count;
-		if (m_stopped || !compilerIdle || count == m_completeCount) return false;
+		if (m_stopped || count == m_completeCount) return false;
 		const uint32_t key = NextMissingSkinKey(cache.entries, count);
 		if (!key) {
 			m_completeCount = count;
 			return false;
 		}
 		const uint32_t before = received;
-		uint8_t constants[8]{};
-		cache.get(&key, constants);
+		if (!request(cache.get, key)) return false;
 		// Never retry a key RW refuses to store, nor warm a device that is not ours.
 		m_stopped = *cache.count == count || received == before;
 		++m_built;
@@ -81,4 +83,4 @@ private:
 	bool     m_stopped = false;
 };
 
-} // namespace mc::gfx
+} // namespace mc

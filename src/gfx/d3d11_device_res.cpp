@@ -13,6 +13,7 @@
 #include <intrin.h>
 #include <stdio.h>
 #include <string.h>
+#include <utility>
 
 namespace mc::gfx {
 
@@ -622,13 +623,19 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexDeclaration(CONST D3DVE
 HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexShader(CONST DWORD *func, IDirect3DVertexShader9 **pp)
 {
 	if (!pp || !func) return D3DERR_INVALIDCALL;
-	if (GetCurrentThreadId() == m_simThreadId) ++m_vsReceived;
 	static std::atomic<unsigned> s_traces{0};
 	const unsigned trace = ReserveStartupShaderTrace(s_traces);
 	if (trace) LogInfo("DIAG: VS%u reading D3D9 bytecode", trace);
 	const size_t n = CountShaderDwords(func);
 	TranspiledShader ts{};
 	if (trace) LogInfo("DIAG: VS%u transpile begin dwords=%zu", trace, n);
+	if (__readfsdword(0x24u) == m_simThreadId && m_skinPrewarmJob) {
+		auto *job = std::exchange(m_skinPrewarmJob, nullptr);
+		++m_vsReceived;
+		job->Submit(func, n);
+		*pp = new D11VertexShader9(this, func, n, std::move(ts), job);
+		return D3D_OK;
+	}
 	// Don't start compiler workers in launcher bootstrap or on the hot cache-hit path.
 	if (m_presenter.MeasuredRenderFps() > 0.0f && !m_presenter.IsDeviceRemoved() &&
 	    IsColdIndexedVertexShader(func, n)) {

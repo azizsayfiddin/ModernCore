@@ -830,7 +830,10 @@ private:
 struct VertexCompileJob {
 	static constexpr unsigned kMaxActive = 2;
 	static VertexCompileJob *Start(ID3D11Device *device, const DWORD *code, size_t size);
+	static VertexCompileJob *Reserve(ID3D11Device *device, unsigned activeLimit);
 	static bool Idle() noexcept; // No compilation is running.
+	void Submit(const DWORD *bytes, size_t size);
+	void Cancel();
 	void Release();
 
 	std::atomic<unsigned> refs{2}; // [Atomic: worker + shader]
@@ -839,9 +842,10 @@ struct VertexCompileJob {
 	TranspiledShader result; // [Worker] Immutable once ready.
 
 private:
-	static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance, void *context);
+	static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance, void *context, PTP_WORK callbackWork);
 	ID3D11Device *device = nullptr;
 	HMODULE module = nullptr;
+	PTP_WORK work = nullptr;
 	std::vector<DWORD> code;
 };
 

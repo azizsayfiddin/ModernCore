@@ -737,8 +737,15 @@ bool VertexCompileJob::Idle() noexcept { return g_activeVertexJobs.load(std::mem
 
 VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, size_t n)
 {
+	auto *job = Reserve(gpu, kMaxActive);
+	if (job) job->Submit(bc, n);
+	return job;
+}
+
+VertexCompileJob *VertexCompileJob::Reserve(ID3D11Device *gpu, unsigned activeLimit)
+{
 	if (!gpu || (gpu->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return nullptr;
-	if (g_activeVertexJobs.fetch_add(1, std::memory_order_relaxed) >= kMaxActive) {
+	if (g_activeVertexJobs.fetch_add(1, std::memory_order_relaxed) >= activeLimit) {
 		g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
 		return nullptr;
 	}
@@ -747,11 +754,12 @@ VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, si
 		job->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 		if (job->done && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
 		        reinterpret_cast<LPCWSTR>(&Run), &job->module)) {
-			job->code.assign(bc, bc + n);
-			job->device = gpu;
-			gpu->AddRef();
-			if (TrySubmitThreadpoolCallback(&Run, job, nullptr)) return job;
-			gpu->Release();
+			job->work = CreateThreadpoolWork(&Run, job, nullptr);
+			if (job->work) {
+				job->device = gpu;
+				gpu->AddRef();
+				return job;
+			}
 			FreeLibrary(job->module);
 		}
 		if (job->done) CloseHandle(job->done);
@@ -761,10 +769,27 @@ VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, si
 	return nullptr;
 }
 
-void CALLBACK VertexCompileJob::Run(PTP_CALLBACK_INSTANCE instance, void *context)
+void VertexCompileJob::Submit(const DWORD *bytes, size_t size)
+{
+	code.assign(bytes, bytes + size);
+	SubmitThreadpoolWork(work);
+}
+
+void VertexCompileJob::Cancel()
+{
+	CloseThreadpoolWork(work);
+	device->Release();
+	FreeLibrary(module);
+	CloseHandle(done);
+	g_activeVertexJobs.fetch_sub(1, std::memory_order_relaxed);
+	delete this;
+}
+
+void CALLBACK VertexCompileJob::Run(PTP_CALLBACK_INSTANCE instance, void *context, PTP_WORK callbackWork)
 {
 	auto *job = static_cast<VertexCompileJob *>(context);
 	FreeLibraryWhenCallbackReturns(instance, job->module);
+	CloseThreadpoolWork(callbackWork);
 	const auto start = GetTickCount64();
 	const bool ok = TranspileD3D9Shader(job->device, job->code.data(), job->code.size(), job->result);
 	job->device->Release();
