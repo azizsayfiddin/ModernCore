@@ -669,9 +669,13 @@ void ResetConfigDefaults()
 	SaveConfig();
 }
 
-uint32_t ParseKeyNameToVk(const char *str)
+namespace {
+
+// Returns false for names that are not a key. vk == 0 means the key is explicitly disabled.
+bool LookupKeyName(const char *str, uint32_t &vk)
 {
-	if (!str) return VK_F12;
+	vk = VK_F12;
+	if (!str) return false;
 	while (*str == ' ' || *str == '\t') ++str;
 	char buf[32]{};
 	size_t len = 0;
@@ -680,14 +684,17 @@ uint32_t ParseKeyNameToVk(const char *str)
 		++len;
 	}
 	buf[len] = '\0';
-	if (len == 0) return VK_F12;
-	if (strcmp(buf, "NONE") == 0 || strcmp(buf, "OFF") == 0 || strcmp(buf, "0") == 0) return 0u;
+	if (len == 0) return false;
+	if (strcmp(buf, "NONE") == 0 || strcmp(buf, "OFF") == 0 || strcmp(buf, "0") == 0) { vk = 0u; return true; }
+	char *endp = nullptr;
 	if (buf[0] == 'F' && len >= 2 && isdigit(static_cast<unsigned char>(buf[1]))) {
-		const unsigned long n = strtoul(buf + 1, nullptr, 10);
-		if (n >= 1u && n <= 24u) return static_cast<uint32_t>(VK_F1 + (n - 1u));
+		const unsigned long n = strtoul(buf + 1, &endp, 10);
+		if (*endp == '\0' && n >= 1u && n <= 24u) { vk = static_cast<uint32_t>(VK_F1 + (n - 1u)); return true; }
 	}
-	if (len == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= '0' && buf[0] <= '9')))
-		return static_cast<uint32_t>(static_cast<unsigned char>(buf[0]));
+	if (len == 1 && ((buf[0] >= 'A' && buf[0] <= 'Z') || (buf[0] >= '0' && buf[0] <= '9'))) {
+		vk = static_cast<uint32_t>(static_cast<unsigned char>(buf[0]));
+		return true;
+	}
 	static constexpr struct { const char *name; uint32_t vk; } kMap[] = {
 		{ "CTRL", VK_CONTROL }, { "CONTROL", VK_CONTROL },
 		{ "SHIFT", VK_SHIFT },
@@ -709,13 +716,21 @@ uint32_t ParseKeyNameToVk(const char *str)
 		{ "NUM-", VK_SUBTRACT }, { "NUM.", VK_DECIMAL }, { "NUM/", VK_DIVIDE },
 	};
 	for (const auto &e : kMap) {
-		if (strcmp(buf, e.name) == 0) return e.vk;
+		if (strcmp(buf, e.name) == 0) { vk = e.vk; return true; }
 	}
-	char *endp = nullptr;
 	const unsigned long v = strtoul(buf, &endp, 0);
-	if (endp && *endp == '\0' && v >= 1u && v <= 254u)
-		return static_cast<uint32_t>(v);
-	return VK_F12;
+	if (*endp != '\0' || v < 1u || v > 254u) return false;
+	vk = static_cast<uint32_t>(v);
+	return true;
+}
+
+} // namespace
+
+uint32_t ParseKeyNameToVk(const char *str)
+{
+	uint32_t vk = VK_F12;
+	LookupKeyName(str, vk);
+	return vk;
 }
 
 void FormatVkName(uint32_t vk, char *out, size_t cap)
@@ -854,8 +869,14 @@ uint8_t ParseKeyComboToVks(const char *str, uint32_t outVks[Config::kMaxHudToggl
 		while (len > 0u && (tok[len - 1u] == ' ' || tok[len - 1u] == '\t')) --len;
 		tok[len] = '\0';
 		if (len == 0u) continue;
-		const uint32_t vk = ParseKeyNameToVk(tok);
-		if (vk != 0u) raw[rawCount++] = vk;
+		// A bare "0" disables the menu only on its own. In a combination it is the top-row key.
+		uint32_t vk = '0';
+		if (strcmp(tok, "0") != 0 && (!LookupKeyName(tok, vk) || vk == 0u)) {
+			// Dropping the bad part would leave the menu on a lone CTRL or on another combination.
+			outVks[0] = VK_F12;
+			return 1u;
+		}
+		raw[rawCount++] = vk;
 	}
 	const uint8_t count = CanonicalizeComboVks(raw, rawCount, outVks);
 	if (count == 0u) {
