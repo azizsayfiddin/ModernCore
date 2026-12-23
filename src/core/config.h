@@ -67,6 +67,10 @@ const wchar_t *PrevLogPathW();
 void LoadConfig();
 void SaveConfig();
 void ResetConfigDefaults();
+// Changes a setting until restart. Saving other settings keeps its old value in the INI.
+void SetForSession(bool Config::*field, bool value);
+// The user has chosen the current value explicitly, so save it as usual.
+void KeepSessionSetting(bool Config::*field);
 bool ParseRate(const char *text, unsigned long minimum, unsigned long maximum, unsigned long &out);
 uint32_t GetMaxFps();
 void SetMaxFps(uint32_t fps, bool persistToIni);
