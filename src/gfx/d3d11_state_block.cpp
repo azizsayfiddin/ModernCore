@@ -158,17 +158,12 @@ HRESULT STDMETHODCALLTYPE D11StateBlock9::GetDevice(IDirect3DDevice9 **pp)
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Capture()
 {
-	if (m_dev && m_dev->IsRecordingStateBlock()) return D3DERR_INVALIDCALL;
-	if (m_dev) m_dev->CaptureState(m_snap);
-	return D3D_OK;
+	return m_dev ? m_dev->CaptureState(m_snap) : D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE D11StateBlock9::Apply()
 {
-	// While recording, the setters below would write this block into the one being recorded.
-	if (m_dev && m_dev->IsRecordingStateBlock()) return D3DERR_INVALIDCALL;
-	if (m_dev) m_dev->ApplyState(m_snap);
-	return D3D_OK;
+	return m_dev ? m_dev->ApplyState(m_snap) : D3D_OK;
 }
 
 void D11StateBlock9::ReleaseRefs()
@@ -201,7 +196,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateStateBlock(D3DSTATEBLOCKTYPE 
 	if (m_recordingSb) return D3DERR_INVALIDCALL;
 	auto *sb = new D11StateBlock9(this);
 	sb->InitStandardMask(type);
-	sb->Capture();
+	if (const HRESULT hr = sb->Capture(); FAILED(hr)) {
+		sb->Release();
+		return hr;
+	}
 	*pp = sb->Publish();
 	return D3D_OK;
 }
@@ -210,7 +208,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::BeginStateBlock()
 {
 	ApiLockGuard lock(&m_apiLock);
 	// A second module must not discard a recording another one has already started.
-	if (m_recordingSb) return D3DERR_INVALIDCALL;
+	if (m_recordingSb || m_applyingSb) return D3DERR_INVALIDCALL;
 	m_recordingSb = new D11StateBlock9(this);
 	return D3D_OK;
 }
@@ -226,10 +224,11 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::EndStateBlock(IDirect3DStateBlock9 
 	return D3D_OK;
 }
 
-void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
+HRESULT ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 {
 	FlushRwDirtyStatesIfPending();
 	ApiLockGuard lock(&m_apiLock);
+	if (m_recordingSb) return D3DERR_INVALIDCALL; // The flush above runs a callback that may have started it.
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(out.rsMask, s))
 			out.rs[s] = m_rs[s];
@@ -305,10 +304,16 @@ void ProxyD3D11Device9::CaptureState(StateSnapshot &out)
 	}
 	if (out.vsConstBMask) out.vsConstB = static_cast<uint16_t>((out.vsConstB & ~out.vsConstBMask) | (m_vsConstB & out.vsConstBMask));
 	if (out.psConstBMask) out.psConstB = static_cast<uint16_t>((out.psConstB & ~out.psConstBMask) | (m_psConstB & out.psConstBMask));
+	return D3D_OK;
 }
 
-void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
+HRESULT ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 {
+	ApiLockGuard lock(&m_apiLock);
+	// The setters below would write this block into the one being recorded.
+	if (m_recordingSb) return D3DERR_INVALIDCALL;
+	const bool wasApplying = m_applyingSb;
+	m_applyingSb = true; // They also run flush callbacks, which must not start a recording halfway.
 	for (uint32_t s = 0; s < 256u; ++s) {
 		if (HasStateBit256(in.rsMask, s) && m_rs[s] != in.rs[s])
 			SetRenderState(static_cast<D3DRENDERSTATETYPE>(s), in.rs[s]);
@@ -379,6 +384,8 @@ void ProxyD3D11Device9::ApplyState(const StateSnapshot &in)
 	};
 	applyBoolMask(in.vsConstBMask, in.vsConstB, m_vsConstB, false);
 	applyBoolMask(in.psConstBMask, in.psConstB, m_psConstB, true);
+	m_applyingSb = wasApplying;
+	return D3D_OK;
 }
 
 void ProxyD3D11Device9::ResetLightStore()

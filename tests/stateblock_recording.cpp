@@ -41,11 +41,94 @@ DWORD Factor(Device *dev)
 	dev->GetRenderState(D3DRS_TEXTUREFACTOR, &v);
 	return v;
 }
+
+Device *g_dev;
+bool    g_armed;
+HRESULT g_nested;
+HANDLE  g_thread;
+bool    g_blocked;
+
+void BeginOnce()
+{
+	if (!g_armed) return;
+	g_armed  = false;
+	g_nested = g_dev->BeginStateBlock();
+}
+
+DWORD WINAPI BeginThread(void *)
+{
+	g_nested = g_dev->BeginStateBlock();
+	return 0;
+}
+
+void BeginOnOtherThread()
+{
+	if (!g_armed) return;
+	g_armed   = false;
+	g_thread  = CreateThread(nullptr, 0, BeginThread, nullptr, 0, nullptr);
+	g_blocked = g_thread && WaitForSingleObject(g_thread, 100) == WAIT_TIMEOUT;
+}
+
+D3DMATRIX View(float x)
+{
+	D3DMATRIX m{};
+	m._11 = m._22 = m._33 = m._44 = 1.0f;
+	m._41 = x;
+	return m;
+}
+
+float ViewX(Device *dev)
+{
+	D3DMATRIX m{};
+	dev->GetTransform(D3DTS_VIEW, &m);
+	return m._41;
+}
+
+// A recording may start from a callback inside Capture, CreateStateBlock and Apply.
+void TestCallbacks(Device *dev)
+{
+	IDirect3DStateBlock9 *saved = nullptr, *other = nullptr, *recorded = nullptr;
+	const D3DMATRIX one = View(1.0f), two = View(2.0f);
+	g_dev = dev;
+	dev->SetTransform(D3DTS_VIEW, &one);
+	dev->SetRenderState(D3DRS_TEXTUREFACTOR, 1u);
+	Check(SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &saved)) && saved, "a block to reuse");
+	if (!saved) return;
+
+	dev->SetRenderState(D3DRS_TEXTUREFACTOR, 2u);
+	dev->SetGtaHostCallbacks(nullptr, BeginOnce);
+	g_armed = true;
+	Check(saved->Capture() == D3DERR_INVALIDCALL && g_nested == D3D_OK, "Capture fails if its flush starts a recording");
+	Check(SUCCEEDED(dev->EndStateBlock(&recorded)) && recorded, "that recording can be finished");
+	if (recorded) recorded->Release();
+	Check(SUCCEEDED(saved->Apply()) && Factor(dev) == 1u, "the failed Capture keeps the old values");
+	g_armed = true;
+	Check(dev->CreateStateBlock(D3DSBT_ALL, &other) == D3DERR_INVALIDCALL && !other, "CreateStateBlock fails the same way");
+	Check(SUCCEEDED(dev->EndStateBlock(nullptr)), "and leaves the recording open");
+	dev->SetGtaHostCallbacks(nullptr, nullptr);
+
+	dev->SetTransform(D3DTS_VIEW, &two);
+	dev->SetRetainedCallbacks(BeginOnce, nullptr);
+	g_armed = true;
+	Check(SUCCEEDED(saved->Apply()) && !g_armed && g_nested == D3DERR_INVALIDCALL, "no recording starts inside Apply");
+	Check(ViewX(dev) == 1.0f && dev->EndStateBlock(nullptr) == D3DERR_INVALIDCALL, "Apply reaches the device");
+
+	dev->SetTransform(D3DTS_VIEW, &two);
+	dev->SetRenderState(D3DRS_TEXTUREFACTOR, 2u);
+	dev->SetRetainedCallbacks(BeginOnOtherThread, nullptr);
+	g_armed = true;
+	Check(SUCCEEDED(saved->Apply()) && g_blocked, "another thread waits until Apply ends");
+	if (g_thread) { WaitForSingleObject(g_thread, INFINITE); CloseHandle(g_thread); }
+	Check(g_nested == D3D_OK && ViewX(dev) == 1.0f && Factor(dev) == 1u, "then records without taking any of its states");
+	dev->SetRetainedCallbacks(nullptr, nullptr);
+	dev->EndStateBlock(nullptr);
+	saved->Release();
+}
 }
 
 int main()
 {
-	auto *dev = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, 0);
+	auto *dev = new Device(nullptr, nullptr, {}, 0, D3DDEVTYPE_HAL, D3DCREATE_MULTITHREADED);
 	auto *cmd = new FrameCmdBuffer;
 	cmd->Reset(1);
 	Record(Fixture{}, dev, cmd);
@@ -69,6 +152,7 @@ int main()
 	if (other) other->Release();
 	recorded->Release();
 	saved->Release();
+	TestCallbacks(dev);
 	cmd->ReleaseRetained();
 	Record(Fixture{}, dev, nullptr);
 	delete cmd;

@@ -300,7 +300,6 @@ public:
 	LPARAM ScaleClientMouseLParam(HWND hwnd, LPARAM lParam) const;
 	void FlushArenaIfNearFull(uint32_t incomingBytes);
 	const D3DPRESENT_PARAMETERS &PresentParams() const { return m_pp; }
-	bool IsRecordingStateBlock() const { return m_recordingSb != nullptr; }
 	uint32_t BackBufferWidth() const { return m_mainColor ? m_mainColor->Desc().Width : m_pp.BackBufferWidth; }
 	uint32_t BackBufferHeight() const { return m_mainColor ? m_mainColor->Desc().Height : m_pp.BackBufferHeight; }
 	HWND GameHwnd() const { return m_hwnd; }
@@ -551,8 +550,8 @@ public:
 		float                     psConstF[256 * 4] = {};
 	};
 
-	void CaptureState(StateSnapshot &out);
-	void ApplyState(const StateSnapshot &in);
+	HRESULT CaptureState(StateSnapshot &out);
+	HRESULT ApplyState(const StateSnapshot &in);
 
 private:
 	HRESULT CopyRenderTargetData(D11Surface9 *s, D11Surface9 *d, uintptr_t cpuCaller);
@@ -727,6 +726,7 @@ private:
 	BOOL                      m_cursorVis    = FALSE;
 	std::atomic<bool>         m_d3dCursorVis{ false };
 	D11StateBlock9           *m_recordingSb  = nullptr;
+	bool                      m_applyingSb   = false;
 	void                     *m_detourPresent  = nullptr;
 	void                     *m_detourReset    = nullptr;
 	void                     *m_detourEndScene = nullptr;
