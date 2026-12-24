@@ -817,7 +817,7 @@ HRESULT STDMETHODCALLTYPE D11Surface9::UnlockRect()
 	if (m_lockReadOnly || !m_dev || !m_tex) {
 		m_lockReadOnly = false;
 		if (m_tex && (m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
-			if (!HasInflightUploads()) m_cpuBuf.clear();
+			if (!HasInflightUploads()) { SaveBackup(); m_cpuBuf.clear(); }
 			else if (!m_trimQueued && m_dev) { m_trimQueued = true; m_dev->DeferTrimCpuBuf(this, static_cast<uint32_t>(m_cpuBuf.size())); }
 		}
 		return D3D_OK;
