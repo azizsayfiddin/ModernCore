@@ -9,6 +9,7 @@
 #include "../core/debug_session_cam_deep.h"
 #include "../core/frame_spikes.h"
 #include "../core/issue_reporter.h"
+#include "../core/full_log.h"
 #include "../core/log.h"
 #include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
@@ -510,6 +511,11 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 				while (t > prev && !m_maxDtTenthMs.compare_exchange_weak(prev, t, std::memory_order_relaxed)) {}
 			}
 		}
+		if (FullLogOn())
+			FullLog("FRAME id=%llu replay=%d dt=%.2f exec=%.2f pres=%.2f gpu=%.2f cmd=%uKB paceWait=%.2f focus=%d",
+			        static_cast<unsigned long long>(m_lastFrameId), fromReplay ? 1 : 0, dtMs, frameExecMs, presMs,
+			        fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs, static_cast<unsigned>(m_lastCmdBytes / 1024u),
+			        static_cast<double>(m_framePaceWaitQpc) * m_qpcToMs, m_cachedFocused ? 1 : 0);
 		if (IsDebugSessionActive()) {
 			const float gMs = fromReplay ? m_repGpuMs.load(std::memory_order_relaxed) : m_lastGpuMs;
 			DebugSessionRecordRenderFrame(fromReplay, dtMs, frameExecMs, presMs, gMs, false, m_lastCmdBytes,

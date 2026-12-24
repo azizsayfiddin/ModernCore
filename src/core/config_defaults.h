@@ -43,6 +43,7 @@ inline void ApplyConfigDefaults(Config &dst, const Config &def)
 	dst.serverFps           = def.serverFps;
 	dst.autoDumpFrame       = def.autoDumpFrame;
 	dst.startupDiagnostics  = def.startupDiagnostics;
+	dst.fullLog             = def.fullLog;
 
 	memcpy(dst.hudToggleKeyName, def.hudToggleKeyName, sizeof(dst.hudToggleKeyName));
 	dst.language = def.language;

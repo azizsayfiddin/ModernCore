@@ -52,6 +52,7 @@ void MakeNonDefault(Config &c)
 	c.autoDumpFrame = 4242u;
 	c.logEnabled = !c.logEnabled;
 	c.startupDiagnostics = !c.startupDiagnostics;
+	c.fullLog = !c.fullLog;
 	c.telemetry = !c.telemetry;
 	c.language = static_cast<uint8_t>((c.language + 1u) % 3u);
 }
@@ -82,7 +83,7 @@ int main()
 	      custom.occlusionOff == defaults.occlusionOff && custom.mathSse2 == defaults.mathSse2 &&
 	      custom.arizonaCpuOpt == defaults.arizonaCpuOpt && custom.hudEnabled == defaults.hudEnabled &&
 	      custom.hudToggleVk == defaults.hudToggleVk && custom.logEnabled == before.logEnabled &&
-	      custom.startupDiagnostics == defaults.startupDiagnostics && custom.telemetry == before.telemetry &&
+	      custom.startupDiagnostics == defaults.startupDiagnostics && custom.fullLog == defaults.fullLog && custom.telemetry == before.telemetry &&
 	      custom.maxFps == defaults.maxFps && custom.simHz == defaults.simHz &&
 	      custom.pedTickHz == defaults.pedTickHz && custom.serverFps == defaults.serverFps &&
 	      custom.autoDumpFrame == defaults.autoDumpFrame && custom.language == defaults.language,

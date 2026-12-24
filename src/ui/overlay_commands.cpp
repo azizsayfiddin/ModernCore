@@ -37,6 +37,7 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=off, 1=med, 2=high)");
 		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms RawInput camera + GPU motion interp | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
 		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [sec] [note] {CCCCCC}- report + upload, rage saves frame history in ModernCore.log");
+		SendMcChatInfo("{FF6EC7}/mc log {FFFFFF}[0|1] {CCCCCC}- log everything to ModernCore_full.log, for bug reports only");
 		SendSampChatInfo("{FF6EC7}=== ModernCore 1.4 beta Commands {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	} else {
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.4 beta {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
@@ -48,6 +49,7 @@ void SendMcCommandList()
 		SendMcChatInfo("{FF6EC7}/mc ao {FFFFFF}<0|1|2> {CCCCCC}- Ambient Occlusion HBAO+ (0=выкл, 1=средний, 2=высокий)");
 		SendMcChatInfo("{FF6EC7}/mc cam {FFFFFF}[0|1] {CCCCCC}- 0ms камера + GPU интерполяция | {FF6EC7}/mc fse {FFFFFF}[0|1] {CCCCCC}- Exclusive Fullscreen");
 		SendMcChatInfo("{FF6EC7}/mc debug {FFFFFF}[rage] [сек] [описание] {CCCCCC}- отправить отчёт, rage пишет кадры в ModernCore.log");
+		SendMcChatInfo("{FF6EC7}/mc log {FFFFFF}[0|1] {CCCCCC}- писать вообще всё в ModernCore_full.log, только для поиска бага");
 		SendSampChatInfo("{FF6EC7}=== Команды ModernCore 1.4 beta {CCCCCC}(tg @softik_inquisitor) {FF6EC7}===");
 	}
 }
@@ -143,6 +145,19 @@ void __cdecl hkCmdMc(const char *arg)
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}0ms Camera + Sub-Tick Motion: {A8FFB0}%s {CCCCCC}(/mc cam)", g_cfg.cameraInterp ? "ON" : "OFF");
 		SendMcChatInfo(msg);
 		LogInfo("Overlay: user set CameraInterp=%d via /mc cam", g_cfg.cameraInterp ? 1 : 0);
+		return;
+	}
+	if (_strnicmp(arg, "log", 3) == 0 && (arg[3] == '\0' || arg[3] == ' ' || arg[3] == '\t')) {
+		const char *p = arg + 3;
+		while (*p == ' ' || *p == '\t') ++p;
+		if (!ParseToggle(p, g_cfg.fullLog)) {
+			SendMcChatInfo("-> ModernCore /mc log [0|1]");
+			return;
+		}
+		SaveConfig();
+		char msg[200]{};
+		_snprintf_s(msg, sizeof(msg), _TRUNCATE, "{FF6EC7}<ModernCore> {FFFFFF}Full log: {A8FFB0}%s {CCCCCC}(ModernCore_full.log, /mc log)", g_cfg.fullLog ? "ON" : "OFF");
+		SendMcChatInfo(msg);
 		return;
 	}
 	if (_stricmp(arg, "hud") == 0) {

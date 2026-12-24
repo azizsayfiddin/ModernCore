@@ -3,6 +3,7 @@
 #include "core/config.h"
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
+#include "core/full_log.h"
 #include "core/debug_diag.h"
 #include "core/sim_tick_diagnostics.h"
 #include "core/stall_progress.h"
@@ -120,6 +121,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	if (g_activeDev) mc::retained::TryActivateWorldTextL5(g_activeDev);
 	mc::sim::TickArizonaSjljFast();
 	if ((frameId & 0x3Fu) == 1u) {
+		mc::SyncFullLog();
 		mc::sim::InstallDsoundAplCache();
 		mc::sim::InstallVirtualProtectRwxCache();
 	}
@@ -253,6 +255,23 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		const uint32_t freeVaMB = mc::SentinelQueryFreeVaMB();
 		mc::TelemetrySetDrawsAndVa(ds.rigid, ds.skinned, ds.im3d, ds.passthrough, ds.worldText,
 		                           static_cast<uint32_t>(mc::SentinelLevel()), freeVaMB);
+	}
+	if (g_activeDev && mc::FullLogOn()) {
+		int64_t prevEnd = 0, begin = 0, end = 0;
+		float waitSlot = 0.0f;
+		g_activeDev->GetDebugSimPhaseQpc(prevEnd, begin, end, waitSlot);
+		const double msPerTick = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+		const bool valid = prevEnd >= prevStartQpc && prevEnd <= begin && begin <= end && end <= presentStartQpc;
+		const auto ds = g_activeDev->LastFrameDrawStats();
+		// beforeScene includes the pace wait.
+		mc::FullLog("TICK frame=%llu dt=%.2f focus=%d 3d=%d mode=%d cam=%d target=%u beforeScene=%.2f scene=%.2f end2pre=%.2f pres=%.2f "
+		            "pace=%.2f waitSlot=%.2f texCr=%u/%.2f texUp=%.2f rb=%u fonts=%u rigid=%u skin=%u im3d=%u pass=%u text=%u va=%u",
+		            static_cast<unsigned long long>(frameId), tick.gapMs, focused ? 1 : 0, has3DView ? 1 : 0, static_cast<int>(cam.LastMode()),
+		            cam.LastSubTickAllowed() ? 1 : 0, loop.FullTickTargetHz(), valid ? static_cast<double>(begin - prevEnd) * msPerTick : -1.0,
+		            valid ? static_cast<double>(end - begin) * msPerTick : -1.0, valid ? static_cast<double>(presentStartQpc - end) * msPerTick : -1.0,
+		            static_cast<double>(tick.presQpc) * msPerTick, loop.LastPaceMs(), waitSlot, tick.texCrCnt,
+		            static_cast<double>(tick.texCrQpc) * msPerTick, static_cast<double>(tick.texUpQpc) * msPerTick, tick.readbacks, tick.fonts,
+		            ds.rigid, ds.skinned, ds.im3d, ds.passthrough, ds.worldText, mc::SentinelQueryFreeVaMB());
 	}
 	if (g_lastStatMs == 0) {
 		g_lastStatMs = now;
@@ -497,6 +516,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		mc::LogMarkShutdown();
 		// ExitProcess may have stopped the log lock owner. Clear the boot marker before any logging or joins.
 		if (reserved) {
+			mc::FullLogProcessExit();
 			mc::SentinelShutdown();
 			mc::LogDiagnosticProcessExit();
 			return TRUE;

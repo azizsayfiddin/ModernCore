@@ -177,6 +177,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Write diagnostic log to ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"StartupDiagnostics=%u\r\n"
+			"; Log everything to ModernCore_full.log, for bug reports only (/mc log): 0 = off [default], 1 = on\r\n"
+			"FullLog=%u\r\n"
 			"\r\n"
 			"; Telemetry & auto-diagnostics (1 = on [default], 0 = completely off)\r\n"
 			"; Sends ONLY performance metrics, FPS stats & crash logs to fix bugs faster.\r\n"
@@ -217,6 +219,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
+			g_cfg.fullLog ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language));
 	} else {
@@ -322,6 +325,8 @@ void WriteIniUtf8(bool onlyIfMissing)
 			"; Писать подробный лог работы в ModernCore.log\r\n"
 			"LogEnabled=%u\r\n"
 			"StartupDiagnostics=%u\r\n"
+			"; Писать вообще всё в ModernCore_full.log, только для поиска бага (/mc log): 0 = выкл [по умолчанию], 1 = вкл\r\n"
+			"FullLog=%u\r\n"
 			"\r\n"
 			"; Телеметрия и авто-диагностика (1 = вкл [по умолчанию], 0 = полностью выкл)\r\n"
 			"; На сервер уходят исключительно логи производительности, FPS и краши, чтобы быстрее чинить баги.\r\n"
@@ -362,6 +367,7 @@ void WriteIniUtf8(bool onlyIfMissing)
 			g_cfg.serverFps,
 			g_cfg.logEnabled ? 1u : 0u,
 			g_cfg.startupDiagnostics ? 1u : 0u,
+			g_cfg.fullLog ? 1u : 0u,
 			g_cfg.telemetry ? 1u : 0u,
 			static_cast<unsigned>(g_cfg.language));
 	}
@@ -630,6 +636,7 @@ void LoadConfig()
 	char startup[16]{}, legacy[16]{}, reporting[16]{};
 	readIniStr(L"StartupDiagnostics", "StartupDiagnostics", L"0", "0", startup, sizeof(startup));
 	g_cfg.startupDiagnostics = strcmp(startup, "1") == 0;
+	g_cfg.fullLog           = getBool(L"FullLog", "FullLog", 0);
 	readIniStr(L"AutoHitchReport", "AutoHitchReport", L"1", "1", legacy, sizeof(legacy));
 	wchar_t legacyW[16]{};
 	for (size_t i = 0u; i < sizeof(legacy) && legacy[i]; ++i) legacyW[i] = static_cast<wchar_t>(legacy[i]);
