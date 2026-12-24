@@ -8,6 +8,7 @@
 #include "../core/raster_read.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
+#include "../core/slow_readback_log.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -1201,18 +1202,19 @@ bool IsPrecededByX86Call(uintptr_t cand, uintptr_t regionBase)
 	return (p[-7] == 0xFFu && p[-6] == 0x94u);
 }
 
-void FormatExternalCaller(char *out, size_t cap)
+// Pass _AddressOfReturnAddress() of the public entry: from here the locals of every inner frame would be scanned first.
+void FormatExternalCaller(char *out, size_t cap, const void *frame)
 {
 	if (!out || cap == 0) return;
 	out[0] = '\0';
 	HMODULE selfMod = nullptr;
 	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 	                   reinterpret_cast<LPCSTR>(&FormatExternalCaller), &selfMod);
-	const auto *sp = reinterpret_cast<const uintptr_t *>(_AddressOfReturnAddress());
+	const auto *sp = static_cast<const uintptr_t *>(frame);
 	const uintptr_t stackBase = __readfsdword(0x04u);
 	uintptr_t cachedBase = 0, cachedEnd = 0; DWORD cachedProt = 0;
 	size_t pos = 0; int found = 0;
-	for (size_t i = 0; i < 64u && found < 4; ++i) {
+	for (size_t i = 0; i < 160u && found < 4; ++i) {
 		const uintptr_t slotAddr = reinterpret_cast<uintptr_t>(sp + i);
 		if (stackBase != 0 && slotAddr + sizeof(uintptr_t) > stackBase) break;
 		const uintptr_t cand = sp[i];
@@ -1260,7 +1262,7 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	if (ShouldLogAnomaly(Diag().readbackCnt, 12u)) {
 		const uint32_t rbCnt = Diag().readbackCnt.load(std::memory_order_relaxed);
 		char caller[256] = "-";
-		if (dbgAct && rbCnt <= 4u) FormatExternalCaller(caller, sizeof(caller));
+		if (dbgAct && rbCnt <= 4u) FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
 		const UINT lvls = surf->OwnerTex() ? surf->OwnerTex()->Levels() : 1u;
 		LogInfo("ReadbackSurfaceToCpu #%u [%s]: %ux%u fmt=0x%X usage=0x%X pool=%u sub=%u/%u gpuW=%d mainBB=%d dirtyM=%d caller=%s",
 		        rbCnt, reason ? reason : "?",
@@ -1392,6 +1394,17 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		const auto phases = rageId ? stamps.SplitSubmit(start.QuadPart, finish.QuadPart) : ReadbackPhaseTicks{};
 		m_dbgReads.Record(frame, start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h, phases);
 		if (phases.valid) DebugSessionRecordReadbackPhases(rageId, frame, submittedSeq, w, h, ok, phases);
+		LARGE_INTEGER freq{};
+		QueryPerformanceFrequency(&freq);
+		const double ms = static_cast<double>(finish.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+		static SlowReadbackLog s_slowReads;
+		if (s_slowReads.Take(ms, GetTickCount())) {
+			char caller[256];
+			FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
+			LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u caller=%s", ms, reason ? reason : "?", w, h,
+			        static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path),
+			        static_cast<unsigned long long>(frame), s_slowReads.Slow(), caller);
+		}
 	}
 	if (ok && convertReadback) {
 		ConvertFromBgra8(surf->Desc().Format, convTmp.data(), static_cast<int>(w * 4u),
