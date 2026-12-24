@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #pragma once
 
+#include <atomic>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,7 +20,8 @@ struct TextureBackup {
 
 // Enabled by TextureBackup=1, by an adapter known to reset, or by the first device loss of the session.
 bool TextureBackupEnabled();
-void EnableTextureBackup();
+inline std::atomic<bool> g_textureBackupOn{ false };
+inline void EnableTextureBackup() { g_textureBackupOn.store(true, std::memory_order_relaxed); }
 // 128 MB Intel iGPUs reset (0x887A0020) in every #239 log, so waiting for the first loss costs all the textures.
 constexpr bool AdapterNeedsTextureBackup(uint32_t vendorId, uint32_t vramMb) { return vendorId == 0x8086u && vramMb <= 128u; }
 

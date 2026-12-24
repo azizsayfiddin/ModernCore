@@ -33,7 +33,6 @@ uint32_t               g_useCounter = 0u;
 bool                   g_warned     = false;
 View                   g_views[kViews];
 std::vector<uint64_t>  g_free[32]; // by log2 of the block size
-std::atomic<bool>      g_enabled{ false };
 std::atomic<bool>      g_everStored{ false }; // Lets the common "nothing is saved" case skip the lock.
 
 // Saving runs on the thread that frees the buffer, often the game thread, so its cost goes to the log.
@@ -101,12 +100,7 @@ void FreeLocked(TextureBackup &backup)
 
 bool TextureBackupEnabled()
 {
-	return g_cfg.textureBackup || g_enabled.load(std::memory_order_relaxed);
-}
-
-void EnableTextureBackup()
-{
-	g_enabled.store(true, std::memory_order_relaxed);
+	return g_cfg.textureBackup || g_textureBackupOn.load(std::memory_order_relaxed);
 }
 
 bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
