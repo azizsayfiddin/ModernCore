@@ -4,9 +4,11 @@
 #include "log.h"
 
 #include <algorithm>
+#include <new>
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <utility>
 #include <vector>
 #include <windows.h>
 #include <psapi.h>
@@ -20,7 +22,8 @@ constexpr size_t kBufferBytes = 2u * 1024u * 1024u;
 
 SRWLOCK           g_fillLock = SRWLOCK_INIT; // Leaf lock, taken by every logging thread.
 SRWLOCK           g_ioLock   = SRWLOCK_INIT; // The file. Taken before g_fillLock.
-std::vector<char> g_fill, g_drain;
+char             *g_fill = nullptr, *g_drain = nullptr; // kBufferBytes each, kept once allocated.
+size_t            g_fillSize = 0u;
 uint32_t          g_dropped = 0u;
 HANDLE            g_file    = INVALID_HANDLE_VALUE;
 HANDLE            g_thread  = nullptr;
@@ -43,12 +46,13 @@ void Sink(const char *fmt, va_list args)
 	line[size++] = '\n';
 	bool wake = false;
 	AcquireSRWLockExclusive(&g_fillLock);
-	if (g_fill.size() + size > kBufferBytes) {
+	if (g_fillSize + size > kBufferBytes) {
 		++g_dropped;
 	} else {
-		const size_t before = g_fill.size();
-		g_fill.insert(g_fill.end(), line, line + size);
-		wake = before < kBufferBytes / 2u && g_fill.size() >= kBufferBytes / 2u;
+		const size_t before = g_fillSize;
+		memcpy(g_fill + before, line, size);
+		g_fillSize += size;
+		wake = before < kBufferBytes / 2u && g_fillSize >= kBufferBytes / 2u;
 	}
 	ReleaseSRWLockExclusive(&g_fillLock);
 	if (wake) SetEvent(g_wake);
@@ -81,13 +85,14 @@ void CloseLocked()
 bool Drain(bool &rotated)
 {
 	AcquireSRWLockExclusive(&g_ioLock);
-	g_drain.clear();
 	AcquireSRWLockExclusive(&g_fillLock);
-	g_fill.swap(g_drain);
+	std::swap(g_fill, g_drain);
+	const size_t size = g_fillSize;
+	g_fillSize = 0u;
 	const uint32_t dropped = g_dropped;
 	g_dropped = 0u;
 	ReleaseSRWLockExclusive(&g_fillLock);
-	bool ok = g_drain.empty() || WriteBytes(g_drain.data(), g_drain.size());
+	bool ok = size == 0u || WriteBytes(g_drain, size);
 	if (ok && dropped) {
 		char note[80];
 		const int n = _snprintf_s(note, sizeof(note), _TRUNCATE, "=== %u lines lost, the disk was too slow ===\r\n", dropped);
@@ -110,8 +115,8 @@ void FlushNow()
 		Sleep(2);
 	}
 	if (TryAcquireSRWLockExclusive(&g_fillLock)) {
-		if (!g_fill.empty()) WriteBytes(g_fill.data(), g_fill.size());
-		g_fill.clear();
+		if (g_fillSize) WriteBytes(g_fill, g_fillSize);
+		g_fillSize = 0u;
 		ReleaseSRWLockExclusive(&g_fillLock);
 	}
 	ReleaseSRWLockExclusive(&g_ioLock);
@@ -248,15 +253,13 @@ void CopyMainLog()
 	if (!path || !path[0]) return;
 	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
 	if (file == INVALID_HANDLE_VALUE) return;
-	std::vector<char> data(1024u * 1024u);
-	DWORD got = 0;
-	const bool ok = ReadFile(file, data.data(), static_cast<DWORD>(data.size()), &got, nullptr) != FALSE;
-	CloseHandle(file);
-	if (!ok || !got) return;
-	AcquireSRWLockExclusive(&g_ioLock);
 	static constexpr char kEnd[] = "=== end of the ModernCore.log copy ===\r\n";
-	if (WriteBytes(data.data(), got)) WriteBytes(kEnd, sizeof(kEnd) - 1u);
+	DWORD got = 0;
+	AcquireSRWLockExclusive(&g_ioLock);
+	if (ReadFile(file, g_drain, static_cast<DWORD>(kBufferBytes), &got, nullptr) && got && WriteBytes(g_drain, got))
+		WriteBytes(kEnd, sizeof(kEnd) - 1u);
 	ReleaseSRWLockExclusive(&g_ioLock);
+	CloseHandle(file);
 }
 
 DWORD WINAPI WriterThread(LPVOID module)
@@ -317,10 +320,11 @@ bool StartFullLog(const wchar_t *path, uint64_t maxBytes)
 	const size_t dot = g_oldPath.rfind(L'.');
 	g_oldPath.insert(dot == std::wstring::npos ? g_oldPath.size() : dot, L"_old");
 	g_maxBytes = maxBytes;
-	g_fill.clear();
-	g_fill.reserve(kBufferBytes);
-	g_drain.reserve(kBufferBytes);
-	g_dropped = 0u;
+	if (!g_fill) g_fill = new (std::nothrow) char[kBufferBytes];
+	if (!g_drain) g_drain = new (std::nothrow) char[kBufferBytes];
+	if (!g_fill || !g_drain) return false;
+	g_fillSize = 0u;
+	g_dropped  = 0u;
 	if (!OpenLocked()) return false;
 	g_stop.store(false, std::memory_order_release);
 	g_fullLogFlush.store(&FlushNow, std::memory_order_release);
@@ -365,7 +369,7 @@ void SyncFullLog()
 	const size_t dot = path.rfind(L'.');
 	if (dot != std::wstring::npos) path.insert(dot, L"_full");
 	if (StartFullLog(path.c_str())) LogInfo("FullLog: on, writing ModernCore_full.log (2 files of up to %llu MB)", kFullLogMaxBytes >> 20);
-	else LogWarn("FullLog: cannot create ModernCore_full.log (error %lu)", GetLastError());
+	else LogWarn("FullLog: cannot start ModernCore_full.log (error %lu)", GetLastError());
 }
 
 } // namespace mc
