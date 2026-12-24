@@ -31,6 +31,7 @@
 #include "sim/arizona_sjlj_fast.h"
 #include "sim/cpu_opt_gta.h"
 #include "sim/decoupled_loop.h"
+#include "sim/glass_pane_timing.h"
 #include "sim/math_sse2.h"
 #include "sim/ref_pool_fix.h"
 #include "sim/renderer_opt.h"
@@ -407,6 +408,7 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 	mc::sim::InstallRendererOpt(dev->IsRetainedReady() && !dev->IsVirtualGpu());
 	mc::sim::InstallRwMathOpt();
 	mc::sim::InstallFxParentLifetimeFix();
+	mc::sim::InstallGlassPaneTiming();
 	mc::sim::InstallSignTextOrder();
 	mc::sim::InstallArizonaSjljFast();
 	mc::sim::InstallArizonaApiCaches();

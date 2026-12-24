@@ -47,6 +47,11 @@ constexpr uintptr_t kTimerTimeMs               = 0x00B7CB84u;
 constexpr uintptr_t kPrefsFrameLimiter         = 0x00BA6794u;
 constexpr uintptr_t kFrontEndMenuActive        = 0x00BA67A4u;
 
+// CFallingGlassPane::Update calls CrossProduct once for each basis axis.
+constexpr uintptr_t kGlassPaneSpinBlock        = 0x0071AAAEu;
+constexpr uintptr_t kGlassPaneSpinCalls[]      = { 0x0071AABAu, 0x0071AAE5u, 0x0071AB24u };
+constexpr uintptr_t kGlassPaneCrossProduct     = 0x0059C730u;
+
 // Model info & FLA-relocatable probes
 constexpr uintptr_t kModelInfoPtrsDefault      = 0x00A9B0C8u;
 constexpr uintptr_t kModelInfoMovzxOp          = 0x005343F7u; // 0xB7 = uint16 (FLA), 0xBF = int16
