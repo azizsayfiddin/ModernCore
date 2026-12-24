@@ -177,6 +177,7 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				cs.sceneMs = static_cast<float>(static_cast<double>(qEnd - qBeg) * inv);
 			if (validScene)
 				cs.endToPreMs = static_cast<float>(static_cast<double>(presentStartQpc - qEnd) * inv);
+			const float hookMs = mc::ForeignPresentMs(g_activeDev->DebugPresentHookQpc(), presentStartQpc, inv);
 			cs.readbacks = g_activeDev->DebugReadbacks(frameId, inv);
 			if (recording) {
 				if (tick.active)
@@ -213,22 +214,22 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 				mc::DebugSessionRecordSimCpu(cs);
 			}
 			if (tick.longGap) {
-				mc::LogInfo("SIM_GAP_PHASE: frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f pace=%.2f waitSlot=%.2f",
+				mc::LogInfo("SIM_GAP_PHASE: frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f hook=%.2f pace=%.2f waitSlot=%.2f",
 				            static_cast<unsigned long long>(frameId), has3DView ? cam.LastMode() : -1,
 				            validScene ? cs.gameMs : -1.0f, validScene ? cs.sceneMs : -1.0f,
-				            validScene ? cs.endToPreMs : -1.0f, cs.paceMs, cs.waitSlotMs);
+				            validScene ? cs.endToPreMs : -1.0f, hookMs, cs.paceMs, cs.waitSlotMs);
 			} else if (logSpike) {
 				s_lastSimSpikeLogMs = now;
 				const auto progress = mc::g_stallProgress.Sample(now);
 				const int mode = has3DView ? cam.LastMode() : -1;
 				// Present spans the previous submission. The scene can stall while the GPU replays it.
 				mc::LogInfo("SIM_SPIKE: simDt=%.1fms [texCr=%.1fms(%u) texUp=%.1fms pres=%.1fms] dRB=%u dFnt=%u "
-				            "frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f pace=%.2f waitSlot=%.2f "
+				            "frame=%llu mode=%d game=%.2f scene=%.2f end2pre=%.2f hook=%.2f pace=%.2f waitSlot=%.2f "
 				            "acceptedAgeMs=%d frameLo31=%u replay=%d prevReplayBlock=0x%X currentReplayBlock=0x%X",
 				            simGapMs, fCr, tick.texCrCnt, fUp, fPr, tick.readbacks, tick.fonts,
 				            static_cast<unsigned long long>(frameId), mode, validScene ? cs.gameMs : -1.0f,
 				            validScene ? cs.sceneMs : -1.0f, validScene ? cs.endToPreMs : -1.0f,
-				            cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay,
+				            hookMs, cs.paceMs, cs.waitSlotMs, progress.acceptedAge, progress.acceptedFrame, progress.replay,
 				            g_activeDev->DebugReplayBlocks().Previous(frameId), g_activeDev->DebugReplayBlocks().current);
 			}
 			// These timings overlap game/scene. The remainder of a tick also includes pacing, driver and mod work.

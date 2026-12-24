@@ -16,6 +16,13 @@ struct SimTickSample {
 	bool ShouldProfile(bool focused) const { return active || (longGap && wasFocused && focused); }
 };
 
+// Part of the EndScene-to-Present span spent in the foreign Present hook (client or mod) before it reached us.
+inline float ForeignPresentMs(int64_t hookQpc, int64_t presentQpc, double qpcToMs)
+{
+	return (hookQpc > 0 && presentQpc > hookQpc)
+		? static_cast<float>(static_cast<double>(presentQpc - hookQpc) * qpcToMs) : 0.0f;
+}
+
 // [SimThread] The previous Present and the following game tick share one start-to-start interval.
 struct SimTickWindow {
 	int64_t lastQpc = 0;
