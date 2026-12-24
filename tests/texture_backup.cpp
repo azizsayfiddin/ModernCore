@@ -124,6 +124,7 @@ void TestFormat(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, const
 	mc::g_cfg.textureBackup = false;
 	D11Texture9 *off = Create(dev, c, 3u);
 	Check(off && Trim(off) && TextureBackupReservedBytes() == 0u, "disabled: nothing is saved");
+	Check(off && Lose(off, warp, ctx) && off->PixelsLost(), "and the rebuilt texture is reported as blank");
 	if (off) off->Release();
 
 	mc::g_cfg.textureBackup = true;
@@ -131,6 +132,7 @@ void TestFormat(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, const
 	Check(tex && Trim(tex), "the CPU buffers are still freed");
 	if (!tex) return;
 	Check(Lose(tex, warp, ctx) && GpuHolds(warp, ctx, tex->D3DTex(), c, 3u), "pixels survive the first loss");
+	Check(!tex->PixelsLost(), "a refilled texture is not reported as blank");
 	Check(Lose(tex, warp, ctx) && GpuHolds(warp, ctx, tex->D3DTex(), c, 3u), "and the second one");
 
 	IDirect3DSurface9 *surface = nullptr;
@@ -145,6 +147,17 @@ void TestFormat(Device &dev, ID3D11Device *warp, ID3D11DeviceContext *ctx, const
 	for (UINT level = 0; level < kLevels; ++level) Write(tex, c, level, 90u);
 	Check(Lose(tex, warp, ctx) && GpuHolds(warp, ctx, tex->D3DTex(), c, 90u), "a rewritten texture restores its new pixels");
 	tex->Release();
+
+	// A read-only lock before the trim used to throw the buffer away without saving it.
+	if ((tex = Create(dev, c, 41u)) != nullptr) {
+		for (UINT level = 0; level < kLevels; ++level) {
+			D3DLOCKED_RECT lr{};
+			if (SUCCEEDED(tex->LockRect(level, &lr, nullptr, D3DLOCK_READONLY))) tex->UnlockRect(level);
+		}
+		Trim(tex);
+		Check(Lose(tex, warp, ctx) && GpuHolds(warp, ctx, tex->D3DTex(), c, 41u), "a read-only lock keeps the pixels");
+		tex->Release();
+	}
 	mc::g_cfg.textureBackup = false;
 }
 
@@ -234,7 +247,10 @@ void TestStorage()
 
 	mc::g_cfg.textureBackup = false;
 	Check(!TextureBackupEnabled(), "off by default");
-	EnableTextureBackupAfterLoss();
+	Check(AdapterNeedsTextureBackup(0x8086u, 128u), "128 MB Intel iGPUs start with it");
+	Check(!AdapterNeedsTextureBackup(0x8086u, 8192u) && !AdapterNeedsTextureBackup(0x1002u, 128u) &&
+	      !AdapterNeedsTextureBackup(0x10DEu, 3072u), "other adapters wait for a loss");
+	EnableTextureBackup();
 	Check(TextureBackupEnabled(), "a device loss turns it on");
 }
 }

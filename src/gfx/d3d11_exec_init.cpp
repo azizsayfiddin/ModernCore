@@ -97,6 +97,7 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
 	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false;
 	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid);
+	if (AdapterNeedsTextureBackup(adVid, adVramMb)) EnableTextureBackup();
 	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
 	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
 	m_isDiscreteGpu = !m_isVirtualGpu && (adVramMb >= 1024u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);

@@ -347,6 +347,7 @@ public:
 	                        bool pooled = false, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN);
 	[[nodiscard]] bool EnsureCpuBuf(bool zeroInit = false);
 	bool TryTrimCpuBufIfTransient(bool forceDrop = false);
+	void SaveBackup();
 	void DropBackup() { FreeTextureBackup(m_backup); } // The GPU copy changed, the saved pixels are stale.
 	const TextureBackup &Backup() const { return m_backup; }
 	ID3D11RenderTargetView *EnsureRtv();
@@ -544,6 +545,8 @@ public:
 		for (auto *s : m_surfs) if (s) s->SwapTexAndSrv(newTex, newSrv);
 	}
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0 && !m_isDepth; }
 	static const void        *StaticVtbl() { return s_vtbl; }
 
 	uint32_t m_lastRetainFrame   = 0;
@@ -595,6 +598,7 @@ private:
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips     = false;
 	bool                      m_canGenMips      = false;
+	bool                      m_pixelsLost      = false;
 	bool                      m_isDepth         = false;
 	bool                      m_poolable        = false;
 	bool                      m_wantSrvMip0     = false;
@@ -666,6 +670,8 @@ public:
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0; }
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -678,6 +684,7 @@ private:
 	D3DFORMAT                 m_fmt;
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips = false;
+	bool                      m_pixelsLost  = false;
 	DWORD                     m_prio     = 0;
 	DWORD                     m_lod      = 0;
 	uint64_t                  m_uniqueId = 0;

@@ -17,9 +17,11 @@ struct TextureBackup {
 	bool Valid() const { return chunk != UINT32_MAX; }
 };
 
-// Enabled by TextureBackup=1, or by the first device loss of the session.
+// Enabled by TextureBackup=1, by an adapter known to reset, or by the first device loss of the session.
 bool TextureBackupEnabled();
-void EnableTextureBackupAfterLoss();
+void EnableTextureBackup();
+// 128 MB Intel iGPUs reset (0x887A0020) in every #239 log, so waiting for the first loss costs all the textures.
+constexpr bool AdapterNeedsTextureBackup(uint32_t vendorId, uint32_t vramMb) { return vendorId == 0x8086u && vramMb <= 128u; }
 
 // The calls below may race for one backup: its fields are only touched under the storage lock.
 // Replaces the previous contents. Returns false and leaves the backup empty when there is no room.

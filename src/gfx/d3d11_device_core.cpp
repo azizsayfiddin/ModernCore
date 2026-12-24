@@ -738,27 +738,27 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 	struct TexRebuildCtx {
 		std::vector<D11Texture9 *> *texs;
 		std::vector<D11CubeTexture9 *> *cubes;
-		uint32_t ok;
-	} texCtx{ &texs, &cubes, 0u };
+		uint32_t ok, blank;
+	} texCtx{ &texs, &cubes, 0u, 0u };
 	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
 				for (auto *t : *tc->texs)
-					if (t && t->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+					if (t && t->RebuildForNewDevice(rdev, rctx)) { ++tc->ok; tc->blank += t->PixelsLost(); }
 				for (auto *c : *tc->cubes)
-					if (c && c->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+					if (c && c->RebuildForNewDevice(rdev, rctx)) { ++tc->ok; tc->blank += c->PixelsLost(); }
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			for (auto *t : texs)
-				if (t && t->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+				if (t && t->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; texCtx.blank += t->PixelsLost(); }
 			for (auto *c : cubes)
-				if (c && c->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+				if (c && c->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; texCtx.blank += c->PixelsLost(); }
 		}
 	}
 	okTex += texCtx.ok;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
-	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
+	        okTex, texs.size() + cubes.size(), texCtx.blank, okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
 
 	for (auto *t : texs)        if (t) t->ReleasePrivate();
 	for (auto *c : cubes)       if (c) c->ReleasePrivate();

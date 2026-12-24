@@ -689,11 +689,17 @@ bool D11Surface9::TryTrimCpuBufIfTransient(bool forceDrop)
 	}
 	m_trimQueued = false;
 	if ((m_desc.Usage & D3DUSAGE_DYNAMIC) == 0 && !m_isMainBB && !m_keepCpuBuf) {
-		if (m_uploadedOnce && !m_gpuWritten && !m_cpuBuf.empty() && (m_ownerTex || m_ownerCube) && TextureBackupEnabled())
-			StoreTextureBackup(m_backup, m_cpuBuf.data(), m_cpuBuf.size());
+		SaveBackup();
 		m_cpuBuf.clear();
 	}
 	return true;
+}
+
+void D11Surface9::SaveBackup()
+{
+	// A saved copy is dropped on every write, so a valid one still matches the buffer.
+	if (m_uploadedOnce && !m_gpuWritten && !m_cpuBuf.empty() && !m_backup.Valid() && (m_ownerTex || m_ownerCube) && TextureBackupEnabled())
+		StoreTextureBackup(m_backup, m_cpuBuf.data(), m_cpuBuf.size());
 }
 
 HRESULT STDMETHODCALLTYPE D11Surface9::LockRect(D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
@@ -1194,11 +1200,17 @@ static bool RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT 
 	return true;
 }
 
+static bool HadPixels(const std::vector<D11Surface9 *> &surfs)
+{
+	return !surfs.empty() && surfs[0] && (surfs[0]->WasUploadedOnce() || surfs[0]->IsGpuWritten());
+}
+
 bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
 	if (m_srvMip0) m_wantSrvMip0 = true;
 	const bool hadSrvMip0 = m_wantSrvMip0;
 	DropWorldMips(/*immediate=*/true);
+	m_pixelsLost |= HadPixels(m_surfs);
 	for (D11Surface9 *s : m_surfs)
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	if (m_srvMip0) { m_srvMip0->Release(); m_srvMip0 = nullptr; }
@@ -1242,6 +1254,7 @@ bool D11Texture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ct
 		bool restoredBaseLevel = false;
 		for (UINT lvl = 0; lvl < m_surfs.size(); ++lvl)
 			if (m_surfs[lvl] && RestoreFromCpu(ctx, newTex, lvl, *m_surfs[lvl], fi, convTmp)) restoredBaseLevel |= lvl == 0u;
+		if (restoredBaseLevel) m_pixelsLost = false;
 		if (m_canGenMips && td.MipLevels > 1u && newSrv && restoredBaseLevel)
 			ctx->GenerateMips(newSrv);
 	}
@@ -1336,6 +1349,7 @@ ULONG STDMETHODCALLTYPE D11CubeTexture9::Release()
 
 bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
+	m_pixelsLost |= HadPixels(m_surfs);
 	for (D11Surface9 *s : m_surfs)
 		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	if (m_srv) { m_srv->Release(); m_srv = nullptr; }
@@ -1369,6 +1383,7 @@ bool D11CubeTexture9::RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext
 			if (!surface || !RestoreFromCpu(ctx, newTex, i, *surface, fi, convTmp)) continue;
 			restoredBaseLevel |= i % td.MipLevels == 0u;
 		}
+		if (restoredBaseLevel) m_pixelsLost = false;
 		if (m_autoGenMips && td.MipLevels > 1u && restoredBaseLevel)
 			ctx->GenerateMips(newSrv);
 	}
