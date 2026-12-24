@@ -11,11 +11,13 @@
 #include "../core/debug_session.h"
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
+#include "../core/recent_load.h"
 #include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
 #include "../core/subtick_state.h"
 #include <algorithm>
+#include <dxgi1_4.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +36,30 @@ int64_t ReadbackQpc()
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
 	return now.QuadPart;
+}
+
+// The state a driver reset is usually blamed on. The adapter still answers after its device is gone.
+void LogLoadBeforeDeviceLoss(IDXGIDevice1 *device)
+{
+	DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
+	IDXGIAdapter *adapter = nullptr;
+	if (device && SUCCEEDED(device->GetAdapter(&adapter)) && adapter) {
+		IDXGIAdapter3 *a3 = nullptr;
+		if (SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&a3))) && a3) {
+			a3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
+			a3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+			a3->Release();
+		}
+		adapter->Release();
+	}
+	const uint32_t now = GetTickCount();
+	const auto last = g_recentLoad.Sum(now, 2u), window = g_recentLoad.Sum(now, 6u);
+	LogInfo("DEVICE_LOSS_LOAD: last 1-2s creates=%u(%.1fms) rb=%u worstTick=%ums | last 5-6s creates=%u(%.1fms) rb=%u worstTick=%ums | "
+	        "VA=%uMB gpuLocal=%llu/%lluMB gpuShared=%llu/%lluMB",
+	        last.creates, last.createUs / 1000.0, last.readbacks, last.worstTickMs,
+	        window.creates, window.createUs / 1000.0, window.readbacks, window.worstTickMs, SentinelQueryFreeVaMB(),
+	        static_cast<unsigned long long>(local.CurrentUsage >> 20), static_cast<unsigned long long>(local.Budget >> 20),
+	        static_cast<unsigned long long>(shared.CurrentUsage >> 20), static_cast<unsigned long long>(shared.Budget >> 20));
 }
 
 } // namespace
@@ -812,6 +838,7 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 	AcquireSRWLockExclusive(&m_lossLock);
 	canRecover = m_lossState.RecordDeviceLossOnce(GetTickCount64());
 	ReleaseSRWLockExclusive(&m_lossLock);
+	LogLoadBeforeDeviceLoss(m_dxgiDev);
 	if (FAILED(hr))
 		LogError("D3D11Presenter: %s device lost (hr=0x%08X, reason=0x%08X, recovery=%d)",
 		         source, static_cast<unsigned>(hr), static_cast<unsigned>(reason), canRecover ? 1 : 0);
