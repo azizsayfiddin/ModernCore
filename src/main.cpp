@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/debug_activity.h"
+#include "core/background_ticks.h"
 #include "core/config.h"
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
@@ -140,6 +141,14 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 		            tick.gapMs, static_cast<unsigned long long>(frameId), tick.wasFocused, focused, has3DView,
 		            progress.renderAge, progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
 	}
+	static mc::BackgroundTicks s_background;
+	const auto away = s_background.Advance(focused, tick.gapMs);
+	if (away.logGap)
+		mc::LogInfo("BG_GAP: dt=%.1fms frame=%llu awayFor=%.1fs gaps=%u", tick.gapMs, static_cast<unsigned long long>(frameId),
+		            away.awayMs / 1000.0f, away.gaps);
+	if (away.returned && away.awayMs >= 1000.0f)
+		mc::LogInfo("BG_RETURN: away=%.1fs ticks=%u avg=%.1fHz worstGap=%.1fms gaps500=%u", away.awayMs / 1000.0f, away.ticks,
+		            static_cast<double>(away.ticks) * 1000.0 / away.awayMs, away.worstGapMs, away.gaps);
 	const bool manual = mc::g_manualTrace.load(std::memory_order_relaxed);
 	if (manual && (!tick.ShouldProfile(focused) || !g_activeDev)) mc::g_tickTimers = {};
 	if (tick.ShouldProfile(focused) && g_activeDev) {
