@@ -27,7 +27,7 @@ inline constexpr ConfigRateName kLoggedRates[] = {
 inline Config g_bootConfig{}; // As logged at boot, later changes are compared with it.
 
 namespace detail {
-inline void AppendConfigText(char *out, size_t cap, size_t &pos, int written)
+inline void AppendConfigText(size_t cap, size_t &pos, int written)
 {
 	if (written <= 0) return;
 	pos += static_cast<size_t>(written);
@@ -43,10 +43,10 @@ inline bool FormatConfigChanges(const Config &before, const Config &after, char 
 	size_t pos = 0u;
 	for (const auto &r : kLoggedRates)
 		if (before.*r.field != after.*r.field)
-			detail::AppendConfigText(out, cap, pos, snprintf(out + pos, cap - pos, "%s%s %u->%u", pos ? " " : "", r.name, before.*r.field, after.*r.field));
+			detail::AppendConfigText(cap, pos, snprintf(out + pos, cap - pos, "%s%s %u->%u", pos ? " " : "", r.name, before.*r.field, after.*r.field));
 	for (const auto &f : kLoggedFlags)
 		if (before.*f.field != after.*f.field)
-			detail::AppendConfigText(out, cap, pos, snprintf(out + pos, cap - pos, "%s%s %d->%d", pos ? " " : "", f.name, before.*f.field ? 1 : 0, after.*f.field ? 1 : 0));
+			detail::AppendConfigText(cap, pos, snprintf(out + pos, cap - pos, "%s%s %d->%d", pos ? " " : "", f.name, before.*f.field ? 1 : 0, after.*f.field ? 1 : 0));
 	return pos != 0u;
 }
 
