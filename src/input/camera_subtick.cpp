@@ -688,7 +688,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 {
 	if (!m_camMatrixVerified && allow && !next.snapped) {
 		float mf[3]{};
-		if (SafeReadBytes(reinterpret_cast<const void *>(gta::kTheCamera + kOffCameraMatrix + 0x10u), mf, sizeof(mf))) {
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTheCamera + kOffCameraMatrix + 0x10u), mf, sizeof(mf))) {
 			const float h = sqrtf(mf[0] * mf[0] + mf[1] * mf[1]);
 			if (h > 1e-3f) {
 				const float my = atan2f(mf[1], mf[0]), mp = atan2f(mf[2], h);
@@ -795,7 +795,7 @@ void Camera1000Hz::FinalizeSubtickHandoff(Snapshot &next, uint64_t frameId, int6
 	m_subSeededFromSim = !keepSubTimeline && m_subLast.valid;
 	if (m_subSeededFromSim) {
 		uint32_t simTimeMs = 0u;
-		if (SafeReadBytes(reinterpret_cast<const void *>(gta::kTimerTimeMs), &simTimeMs, sizeof(simTimeMs)) && simTimeMs > 0u)
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTimerTimeMs), &simTimeMs, sizeof(simTimeMs)) && simTimeMs > 0u)
 			m_subPrevTimeMs = simTimeMs;
 	}
 	// On subExiting, leave m_subCam intact while baseFrameId < frameId so RenderThread Replay frames of frameId-1

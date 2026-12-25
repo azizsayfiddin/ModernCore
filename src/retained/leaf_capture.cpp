@@ -141,10 +141,11 @@ uint32_t ReadActiveLightCount(uintptr_t address)
 bool ReadLightCamera(float eye[3])
 {
 	// CPointLights::AddLight uses CPlaceable::GetPosition, before any render-thread reprojection.
+	// Static GTA global + matrix pointer: avoid per-emitter VirtualQuery syscalls (#390502).
 	uintptr_t matrix = 0;
-	if (!SafeReadBytes(reinterpret_cast<const void *>(gta::kTheCamera + 0x14u), &matrix, sizeof(matrix))) return false;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(gta::kTheCamera + 0x14u), &matrix, sizeof(matrix))) return false;
 	const uintptr_t pos = matrix ? matrix + 0x30u : gta::kTheCamera + 4u;
-	if (!SafeReadBytes(reinterpret_cast<const void *>(pos), eye, 3 * sizeof(float))) return false;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(pos), eye, 3 * sizeof(float))) return false;
 	return ValidLightFloat(eye[0]) && ValidLightFloat(eye[1]) && ValidLightFloat(eye[2]);
 }
 
@@ -165,9 +166,16 @@ void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float r
 	}
 	if (type > 1 || !(radius > 0.f) || !g_dev) return;
 	const uint64_t id = g_dev->CurrentFrameId();
+	static uint64_t s_eyeFrame = UINT64_MAX; // [SimThread]
+	static float s_eyeCached[3]{};
 	float eye[3];
 	if (g_overflow.Matches(id, kept)) memcpy(eye, g_overflow.eye, sizeof(eye));
-	else if (!ReadLightCamera(eye)) return;
+	else if (s_eyeFrame == id) memcpy(eye, s_eyeCached, sizeof(eye));
+	else {
+		if (!ReadLightCamera(eye)) return;
+		s_eyeFrame = id;
+		memcpy(s_eyeCached, eye, sizeof(eye));
+	}
 	const auto entity = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(owner));
 	const GamePointLight light{{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, radius, {r, g, b}, entity, type, fog, uint8_t(shadows), 0u};
 	g_overflow.Add(id, kept, eye, light);
@@ -198,10 +206,10 @@ void CaptureWorldLights(gfx::WorldLightFrame &frame)
 		g_lightThread.store(tid, std::memory_order_relaxed);
 	}
 	uint32_t count = 0;
-	if (!src.lights || !SafeReadBytes(reinterpret_cast<const void *>(src.count), &count, sizeof(count)) || !count) return;
+	if (!src.lights || !FastReadGtaBytes(reinterpret_cast<const void *>(src.count), &count, sizeof(count)) || !count) return;
 	static GamePointLight lights[gfx::kWorldLightCount]; // [SimThread]
 	count = (std::min)(count, gfx::kWorldLightCount);
-	if (!SafeReadBytes(reinterpret_cast<const void *>(src.lights), lights, count * sizeof(*lights))) return;
+	if (!FastReadGtaBytes(reinterpret_cast<const void *>(src.lights), lights, count * sizeof(*lights))) return;
 	const uint64_t id = g_dev->CurrentFrameId();
 	g_overflow.Build(frame, id, lights, count, g_lightScratch);
 	static bool reported = false;

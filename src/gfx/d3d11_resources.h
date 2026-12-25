@@ -848,9 +848,11 @@ private:
 
 // The worker owns no proxy or immediate context. Early D3D9 Release can drop its reference immediately.
 struct VertexCompileJob {
-	static constexpr unsigned kMaxActive = 2;
+	static constexpr unsigned kMaxActive = 6;
 	static VertexCompileJob *Start(ID3D11Device *device, const DWORD *code, size_t size);
 	static VertexCompileJob *Reserve(ID3D11Device *device, unsigned activeLimit);
+	static unsigned ActiveCount() noexcept;
+	static unsigned PrewarmLimit() noexcept;
 	static bool Idle() noexcept; // No compilation is running.
 	void Submit(const DWORD *bytes, size_t size);
 	void Cancel();

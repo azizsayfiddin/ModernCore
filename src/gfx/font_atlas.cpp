@@ -152,7 +152,9 @@ public:
 	{
 		if (m_atlasTex) m_atlasTex->Release();
 		ReleaseDib();
-		if (m_fallbackFont) { DeleteObject(m_fallbackFont); m_fallbackFont = nullptr; }
+		for (auto &fb : m_fallbackFonts) {
+			if (fb) { DeleteObject(fb); fb = nullptr; }
+		}
 		if (m_real) m_real->Release();
 		if (m_dev)  m_dev->Release();
 	}
@@ -294,21 +296,21 @@ private:
 		return res;
 	}
 
-	HFONT EnsureFallbackFont()
+	static constexpr size_t kFallbackFontCount = 4u;
+	HFONT EnsureFallbackFont(size_t idx)
 	{
-		if (m_fallbackFont || m_fallbackTried) return m_fallbackFont;
-		m_fallbackTried = true;
+		if (idx >= kFallbackFontCount) return nullptr;
+		if (m_fallbackFonts[idx] || m_fallbackTried[idx]) return m_fallbackFonts[idx];
+		m_fallbackTried[idx] = true;
+		static constexpr const wchar_t *kFallbackFaces[kFallbackFontCount] = {
+			L"Segoe UI", L"Segoe UI Symbol", L"Arial", L"Cambria Math"
+		};
 		const int h = (m_tm.tmHeight > 0) ? -static_cast<int>(m_tm.tmHeight - m_tm.tmInternalLeading) : -14;
 		const int w = (m_tm.tmWeight > 0) ? static_cast<int>(m_tm.tmWeight) : FW_NORMAL;
-		m_fallbackFont = CreateFontW(h, 0, 0, 0, w, m_tm.tmItalic ? TRUE : FALSE, FALSE, FALSE,
-		                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-		                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-		if (!m_fallbackFont) {
-			m_fallbackFont = CreateFontW(h, 0, 0, 0, w, m_tm.tmItalic ? TRUE : FALSE, FALSE, FALSE,
-			                             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-			                             ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Arial");
-		}
-		return m_fallbackFont;
+		m_fallbackFonts[idx] = CreateFontW(h, 0, 0, 0, w, m_tm.tmItalic ? TRUE : FALSE, FALSE, FALSE,
+		                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		                                   ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, kFallbackFaces[idx]);
+		return m_fallbackFonts[idx];
 	}
 	INT DrawSampTextA(void *sprite, LPCSTR text, INT count, LPRECT rect, DWORD format, D3DCOLOR color)
 	{
@@ -451,25 +453,26 @@ private:
 		if (!prevF || prevF == HGDI_ERROR) { Diag().fontGdiErr.fetch_add(1u, std::memory_order_relaxed); return nullptr; }
 		if (!m_oldFont) m_oldFont = prevF;
 
-		// Rasterize missing Unicode glyphs (e.g. '№', '★', '•') via a cached GDI fallback font so they
-		// stay inside our atlas instead of triggering 16ms TextShaping.dll fallbacks every frame.
+		// Rasterize missing Unicode glyphs (e.g. '№', '★', '•', '➔', '₽') via a cached GDI fallback font chain
+		// so they stay inside our atlas instead of triggering 16-21ms TextShaping.dll/GDI fallbacks (#390502).
 		bool usedFallbackFont = false;
 		if (ch > 0x7Fu) {
 			WORD gIdx = 0u;
 			if (GetGlyphIndicesW(m_memDc, &ch, 1, &gIdx, GGI_MARK_NONEXISTING_GLYPHS) == 1u && gIdx == 0xFFFFu) {
-				HFONT fb = EnsureFallbackFont();
 				bool fbHasGlyph = false;
-				if (fb) {
+				for (size_t fi = 0u; fi < kFallbackFontCount; ++fi) {
+					HFONT fb = EnsureFallbackFont(fi);
+					if (!fb) continue;
 					SelectObject(m_memDc, fb);
 					WORD fbIdx = 0u;
 					if (GetGlyphIndicesW(m_memDc, &ch, 1, &fbIdx, GGI_MARK_NONEXISTING_GLYPHS) == 1u && fbIdx != 0xFFFFu) {
 						fbHasGlyph = true;
 						usedFallbackFont = true;
-					} else {
-						SelectObject(m_memDc, hfont);
+						break;
 					}
 				}
 				if (!fbHasGlyph) {
+					SelectObject(m_memDc, hfont);
 					GlyphInfo miss{};
 					miss.missing = true;
 					cacheAndReturn(miss);
@@ -864,8 +867,8 @@ private:
 	ID3DXFontRaw                           *m_real;
 	bool                                    m_sampFont;
 	bool                                    m_realFailed = false;
-	bool                                    m_fallbackTried = false;
-	HFONT                                   m_fallbackFont = nullptr;
+	bool                                    m_fallbackTried[kFallbackFontCount]{};
+	HFONT                                   m_fallbackFonts[kFallbackFontCount]{};
 	TEXTMETRICW                             m_tm{};
 	int                                     m_lineHeight = 16;
 	IDirect3DTexture9                      *m_atlasTex   = nullptr;

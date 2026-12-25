@@ -26,10 +26,16 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
-	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u)
+	static constexpr unsigned kMaxBins = 48u;
+	static constexpr unsigned kMaxOverflow = 32u;
+	static constexpr unsigned kBatch = 64u;
+
+	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u, unsigned maxBins = 16u, unsigned maxDim = 512u)
 	{
 		if (m_work || m_disabled.load(std::memory_order_acquire) || !dev || (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
 		m_freePages = (budgetPages >= 64u) ? budgetPages : 256u;
+		m_binCount  = (std::clamp)(maxBins, 4u, kMaxBins);
+		m_maxDim    = (maxDim >= 1024u) ? 1024u : 512u;
 		m_work = CreateThreadpoolWork(&Fill, this, nullptr);
 		if (!m_work) return false;
 		m_device = dev;
@@ -67,7 +73,7 @@ public:
 		if (!IsSupportedFormat(td.Format) || !bindOk ||
 		    td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
 		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
-		    !td.Width || !td.Height || td.Width > 512 || td.Height > 512 || !td.MipLevels ||
+		    !td.Width || !td.Height || td.Width > m_maxDim || td.Height > m_maxDim || !td.MipLevels ||
 		    (isBc && ((td.Width | td.Height) & 3u))) return MapReserveResult::Unsupported;
 		if (!TryAcquireSRWLockExclusive(&m_lock)) return MapReserveResult::Contended;
 		const auto result = m_disabled.load(std::memory_order_acquire) ? MapReserveResult::Unavailable
@@ -114,7 +120,6 @@ private:
 		}
 	};
 
-	static constexpr unsigned kBatch = 16;
 	struct Bin {
 		D3D11_TEXTURE2D_DESC desc{};
 		Entry entries[kBatch]{};
@@ -147,9 +152,12 @@ private:
 
 	void Grow(Bin &bin, unsigned goal)
 	{
-		if (goal <= bin.goal) return;
 		const unsigned pages = Pages(bin.desc);
-		const unsigned added = (std::min)(goal - bin.goal, m_freePages / pages);
+		// Cap per-bin stock on large uncompressed textures (e.g. 1024x1024 BGRA8) so one shape cannot starve the budget.
+		const unsigned maxForShape = (pages >= 32u) ? 8u : ((pages >= 16u) ? 16u : kBatch);
+		const unsigned targetGoal = (std::min)(goal, maxForShape);
+		if (targetGoal <= bin.goal) return;
+		const unsigned added = (std::min)(targetGoal - bin.goal, m_freePages / pages);
 		m_freePages -= added * pages;
 		bin.goal += added;
 	}
@@ -158,7 +166,8 @@ private:
 	                            ID3D11ShaderResourceView *&srv, ID3D11ShaderResourceView *&mip0)
 	{
 		Bin *available = nullptr, *match = nullptr;
-		for (auto &bin : m_bins) {
+		for (unsigned i = 0; i < m_binCount; ++i) {
+			auto &bin = m_bins[i];
 			if (&bin == m_replace.victim) continue;
 			if (SameShape(bin.desc, td)) { match = &bin; break; }
 			if (!bin.desc.Width && !available) available = &bin;
@@ -194,7 +203,8 @@ private:
 		bool need = false;
 		Bin *cold = nullptr, *target = nullptr;
 		Demand waiting{};
-		for (auto &bin : m_bins) {
+		for (unsigned i = 0; i < m_binCount; ++i) {
+			auto &bin = m_bins[i];
 			if (&bin == m_replace.victim) continue;
 			if (bin.demand >= 2) {
 				Grow(bin, bin.demand);
@@ -214,18 +224,22 @@ private:
 			d = {};
 		}
 		if (!m_replace.victim && !target && waiting.count && Pages(waiting.desc) <= m_freePages)
-			for (auto &bin : m_bins) if (!bin.goal && bin.demand < 2) {
-				bin.desc = waiting.desc;
-				bin.lastUse = ++m_lastUse;
-				Grow(bin, waiting.count);
-				waiting = {};
-				need = true;
-				break;
+			for (unsigned i = 0; i < m_binCount; ++i) {
+				auto &bin = m_bins[i];
+				if (!bin.goal && bin.demand < 2) {
+					bin.desc = waiting.desc;
+					bin.lastUse = ++m_lastUse;
+					Grow(bin, waiting.count);
+					waiting = {};
+					need = true;
+					break;
+				}
 			}
 		// Only reclaim idle capacity in response to repeated demand we could not serve.
 		if (!m_replace.victim && cold && waiting.count)
 			m_replace = {cold, target ? target : cold, waiting};
-		for (auto &bin : m_bins) {
+		for (unsigned i = 0; i < m_binCount; ++i) {
+			auto &bin = m_bins[i];
 			bin.demand = 0;
 			if (!bin.goal && &bin != m_replace.victim && &bin != m_replace.target) bin.desc = {};
 		}
@@ -247,8 +261,8 @@ private:
 
 	void Clear()
 	{
-		for (auto &bin : m_bins)
-			while (bin.ready) bin.entries[--bin.ready].Release();
+		for (unsigned i = 0; i < m_binCount; ++i)
+			while (m_bins[i].ready) m_bins[i].entries[--m_bins[i].ready].Release();
 	}
 
 	static void CALLBACK Fill(PTP_CALLBACK_INSTANCE, void *context, PTP_WORK)
@@ -277,8 +291,8 @@ private:
 				continue;
 			}
 			if (!self.m_disabled.load(std::memory_order_acquire)) {
-				for (auto &bin : self.m_bins) {
-					if (bin.ready < bin.goal) { request = &bin; break; }
+				for (unsigned i = 0; i < self.m_binCount; ++i) {
+					if (self.m_bins[i].ready < self.m_bins[i].goal) { request = &self.m_bins[i]; break; }
 				}
 			}
 			if (!request) {
@@ -307,14 +321,16 @@ private:
 	ID3D11Device *m_device = nullptr; // [WorkerRO] Retained until work stops.
 	PTP_WORK m_work = nullptr; // [SimThread]
 	std::atomic<bool> m_disabled{false}; // [SimThread, Worker]
-	unsigned m_freePages = 256; // [m_lock] 16 MiB of estimated GPU storage.
+	unsigned m_freePages = 256; // [m_lock] 64 KiB pages of estimated GPU storage.
+	unsigned m_binCount = 16;   // [SimThread/WorkerRO after Start] Active descriptor bin slots.
+	unsigned m_maxDim = 512;    // [SimThread/WorkerRO after Start] Max texture dimension to reserve.
 	uint64_t m_lastUse = 0; // [m_lock]
 	bool m_dirty = false; // [SimThread]
 	unsigned m_hits = 0; // [SimThread]
 	SRWLOCK m_lock = SRWLOCK_INIT;
 	bool m_busy = false; // [m_lock]
-	Bin m_bins[16]{}; // [m_lock] Only the worker replaces a bin with ready textures.
-	Demand m_overflow[16]{}; // [m_lock]
+	Bin m_bins[kMaxBins]{}; // [m_lock] Only the worker replaces a bin with ready textures.
+	Demand m_overflow[kMaxOverflow]{}; // [m_lock]
 	Replacement m_replace{}; // [m_lock]
 };
 

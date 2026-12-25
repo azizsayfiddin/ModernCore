@@ -589,7 +589,7 @@ bool PedAttachLock::IsInLocalWeaponRender()
 {
 	if (!g_curWeapPed) return false;
 	void *localPed = nullptr;
-	return SafeReadBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &localPed, sizeof(localPed)) && localPed == g_curWeapPed;
+	return FastReadGtaBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &localPed, sizeof(localPed)) && localPed == g_curWeapPed;
 }
 bool PedAttachLock::IsInVehicleRender()   { return g_inVehRender; }
 void PedAttachLock::SetInVehicleRender(bool inVeh) { g_inVehRender = inVeh; }

@@ -736,7 +736,21 @@ HRESULT STDMETHODCALLTYPE D11VertexDecl9::GetDeclaration(D3DVERTEXELEMENT9 *pEle
 
 static std::atomic<unsigned> g_activeVertexJobs{0};
 
-bool VertexCompileJob::Idle() noexcept { return g_activeVertexJobs.load(std::memory_order_acquire) == 0u; }
+unsigned VertexCompileJob::ActiveCount() noexcept { return g_activeVertexJobs.load(std::memory_order_acquire); }
+
+unsigned VertexCompileJob::PrewarmLimit() noexcept
+{
+	static const unsigned s_limit = []() -> unsigned {
+		SYSTEM_INFO si{};
+		GetSystemInfo(&si);
+		const unsigned cpus = (si.dwNumberOfProcessors > 0u) ? static_cast<unsigned>(si.dwNumberOfProcessors) : 4u;
+		const unsigned maxPrewarm = (kMaxActive > 2u) ? (kMaxActive - 2u) : 1u;
+		return (std::clamp)(cpus / 4u, 1u, maxPrewarm);
+	}();
+	return s_limit;
+}
+
+bool VertexCompileJob::Idle() noexcept { return ActiveCount() == 0u; }
 
 VertexCompileJob *VertexCompileJob::Start(ID3D11Device *gpu, const DWORD *bc, size_t n)
 {

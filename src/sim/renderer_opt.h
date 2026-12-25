@@ -91,6 +91,27 @@ struct SectorHandoff {
 };
 inline thread_local SectorHandoff *g_sectorHandoff = nullptr; // [SimThread] Scoped to one outer idle call.
 
+// Recognizes a 18-byte `cmp byte ptr [flag], 0; jne +6; jmp dword ptr [slot]; xor eax, eax; ret` wrapper
+// around CVisibilityPlugins::InsertEntityIntoSortedList (e.g. arizona.asi+0x1CDF0) so RendererOpt can chain
+// safely without bypassing the external module's offscreen skip toggle (#390502).
+inline bool MatchBoolSkipInsertWrapper(const uint8_t bytes[18], uintptr_t &outFlagAddr, uintptr_t &outOrigSlot) noexcept
+{
+	if (!bytes) return false;
+	if (bytes[0] != 0x80u || bytes[1] != 0x3Du || bytes[6] != 0x00u ||
+	    bytes[7] != 0x75u || bytes[8] != 0x06u ||
+	    bytes[9] != 0xFFu || bytes[10] != 0x25u ||
+	    bytes[15] != 0x33u || bytes[16] != 0xC0u || bytes[17] != 0xC3u)
+		return false;
+	const uint32_t flag = static_cast<uint32_t>(bytes[2]) | (static_cast<uint32_t>(bytes[3]) << 8u) |
+	                      (static_cast<uint32_t>(bytes[4]) << 16u) | (static_cast<uint32_t>(bytes[5]) << 24u);
+	const uint32_t slot = static_cast<uint32_t>(bytes[11]) | (static_cast<uint32_t>(bytes[12]) << 8u) |
+	                      (static_cast<uint32_t>(bytes[13]) << 16u) | (static_cast<uint32_t>(bytes[14]) << 24u);
+	if (flag < 0x10000u || slot < 0x10000u) return false;
+	outFlagAddr = static_cast<uintptr_t>(flag);
+	outOrigSlot = static_cast<uintptr_t>(slot);
+	return true;
+}
+
 // Installs SSE2 CCamera::IsSphereVisible, FLA-safe fused CEntity::GetIsOnScreen,
 // prefetched trig-free CRenderer::ScanSectorList / ScanBigBuildingList / SetupBigBuildingVisibility,
 // and finger-indexed CLinkList<AlphaObjectInfo>::InsertSorted (0x733910).

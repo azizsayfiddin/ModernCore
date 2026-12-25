@@ -930,17 +930,21 @@ namespace {
 
 using VirtualProtectFn = BOOL(WINAPI *)(LPVOID, SIZE_T, DWORD, PDWORD);
 
-VirtualProtectFn g_origVpAzmp = nullptr;
-VirtualProtectFn g_origVpSamp = nullptr;
-VirtualProtectFn g_origVpFv   = nullptr;
-HMODULE          g_vpHookedAzmp = nullptr;
-HMODULE          g_vpHookedSamp = nullptr;
-HMODULE          g_vpHookedFv   = nullptr;
-HMODULE          g_vpScannedAzmp = nullptr;
-HMODULE          g_vpScannedSamp = nullptr;
-HMODULE          g_vpScannedFv   = nullptr;
+VirtualProtectFn g_origVpAzmp    = nullptr;
+VirtualProtectFn g_origVpSamp    = nullptr;
+VirtualProtectFn g_origVpFv      = nullptr;
+VirtualProtectFn g_origVpArizona = nullptr;
+HMODULE          g_vpHookedAzmp    = nullptr;
+HMODULE          g_vpHookedSamp    = nullptr;
+HMODULE          g_vpHookedFv      = nullptr;
+HMODULE          g_vpHookedArizona = nullptr;
+HMODULE          g_vpScannedAzmp    = nullptr;
+HMODULE          g_vpScannedSamp    = nullptr;
+HMODULE          g_vpScannedFv      = nullptr;
+HMODULE          g_vpScannedArizona = nullptr;
 SRWLOCK          g_vpCacheLock = SRWLOCK_INIT;
 RwxPageCache     g_vpRwxCache{};
+RoDataPageCache  g_vpRoDataCache{};
 
 // Another module may have changed the page without passing our hooks. Touching it would clear PAGE_GUARD, so only ask.
 bool IsStillRwx(uintptr_t addr)
@@ -948,6 +952,13 @@ bool IsStillRwx(uintptr_t addr)
 	MEMORY_BASIC_INFORMATION mbi{};
 	return VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == sizeof(mbi) &&
 	       mbi.State == MEM_COMMIT && mbi.Protect == PAGE_EXECUTE_READWRITE;
+}
+
+bool IsStillDataRw(uintptr_t addr) noexcept
+{
+	MEMORY_BASIC_INFORMATION mbi{};
+	return VirtualQuery(reinterpret_cast<const void *>(addr), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+	       mbi.State == MEM_COMMIT && mbi.Protect == PAGE_READWRITE;
 }
 
 BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SIZE_T dwSize,
@@ -973,6 +984,7 @@ BOOL WINAPI HkCachedVirtualProtect(VirtualProtectFn origFn, LPVOID lpAddress, SI
 			g_vpRwxCache.Insert(page);
 		else
 			g_vpRwxCache.EvictRange(addr, dwSize);
+		g_vpRoDataCache.EvictRange(addr, dwSize);
 		ReleaseSRWLockExclusive(&g_vpCacheLock);
 	}
 	return ok;
@@ -991,6 +1003,49 @@ BOOL WINAPI HkSampVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 BOOL WINAPI HkFvVirtualProtect(LPVOID a, SIZE_T s, DWORD np, PDWORD op)
 {
 	return HkCachedVirtualProtect(g_origVpFv, a, s, np, op);
+}
+
+// Caches arizona.asi's per-attachment PAGE_READONLY <-> PAGE_READWRITE vtable toggles (zero TLB shootdowns
+// on repeated pairs; verifies current protection without touching PAGE_GUARD and falls back if altered).
+BOOL WINAPI HkArizonaVirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect)
+{
+	VirtualProtectFn origFn = g_origVpArizona ? g_origVpArizona : &VirtualProtect;
+	if (flNewProtect == PAGE_EXECUTE_READWRITE)
+		return HkCachedVirtualProtect(origFn, lpAddress, dwSize, flNewProtect, lpflOldProtect);
+
+	const uintptr_t addr = reinterpret_cast<uintptr_t>(lpAddress);
+	uintptr_t page = 0u;
+	if (lpflOldProtect && RoDataPageCache::IsEligible(addr, dwSize, page)) {
+		uint32_t origProt = 0u;
+		AcquireSRWLockShared(&g_vpCacheLock);
+		const bool hit = g_vpRoDataCache.Lookup(page, origProt);
+		ReleaseSRWLockShared(&g_vpCacheLock);
+		if (hit && IsStillDataRw(addr)) {
+			if (flNewProtect == PAGE_READWRITE) {
+				*lpflOldProtect = origProt;
+				return TRUE;
+			}
+			if (flNewProtect == origProt) {
+				*lpflOldProtect = PAGE_READWRITE;
+				return TRUE;
+			}
+		}
+	}
+
+	const BOOL ok = origFn(lpAddress, dwSize, flNewProtect, lpflOldProtect);
+	if (ok && addr && dwSize > 0u) {
+		AcquireSRWLockExclusive(&g_vpCacheLock);
+		g_vpRwxCache.EvictRange(addr, dwSize);
+		if (flNewProtect == PAGE_READWRITE && lpflOldProtect &&
+		    (*lpflOldProtect == PAGE_READONLY || *lpflOldProtect == PAGE_READWRITE) &&
+		    RoDataPageCache::IsEligible(addr, dwSize, page)) {
+			g_vpRoDataCache.Insert(page, *lpflOldProtect);
+		} else {
+			g_vpRoDataCache.EvictRange(addr, dwSize);
+		}
+		ReleaseSRWLockExclusive(&g_vpCacheLock);
+	}
+	return ok;
 }
 
 bool HookIatVirtualProtect(HMODULE hMod, VirtualProtectFn hkFn, VirtualProtectFn *outOrig)
@@ -1075,14 +1130,26 @@ bool InstallVirtualProtectRwxCache()
 	}
 	// Never scan aggmain.asi's IAT: it is packed (Themida/VMProtect) and does not import VirtualProtect via IAT;
 	// walking its repurposed import directory at runtime caused 8-46ms VirtualQuery stalls every 64 frames (#242).
-	if (HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll"); hFv && hFv != g_vpScannedFv) {
+	HMODULE hFv = GetModuleHandleA("FramerateVigilante.SA.dll");
+	if (!hFv) hFv = GetModuleHandleA("FramerateVigilante.SA.asi");
+	if (hFv && hFv != g_vpScannedFv) {
 		g_vpScannedFv = hFv;
 		if (HookIatVirtualProtect(hFv, &HkFvVirtualProtect, &g_origVpFv)) {
 			g_vpHookedFv = hFv;
 			any = true;
+			LogInfo("VirtualProtectRwxCache: active on FramerateVigilante IAT (0 .text bytes touched)");
 		}
 	}
-	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr || g_vpHookedFv != nullptr;
+	if (HMODULE hAri = GetModuleHandleA("arizona.asi"); hAri && hAri != g_vpScannedArizona) {
+		g_vpScannedArizona = hAri;
+		if (HookIatVirtualProtect(hAri, &HkArizonaVirtualProtect, &g_origVpArizona)) {
+			g_vpHookedArizona = hAri;
+			any = true;
+			LogInfo("VirtualProtectRwxCache: active on arizona.asi IAT (0 .text bytes touched)");
+		}
+	}
+	const bool active = any || g_vpHookedAzmp != nullptr || g_vpHookedSamp != nullptr ||
+	                    g_vpHookedFv != nullptr || g_vpHookedArizona != nullptr;
 	if (active) SetPatchProtRestoreCallback(&InvalidateVirtualProtectRwxCache);
 	return active;
 }
@@ -1092,6 +1159,7 @@ void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size)
 	if (!addr || size == 0u) return;
 	AcquireSRWLockExclusive(&g_vpCacheLock);
 	g_vpRwxCache.EvictRange(addr, size);
+	g_vpRoDataCache.EvictRange(addr, size);
 	ReleaseSRWLockExclusive(&g_vpCacheLock);
 }
 

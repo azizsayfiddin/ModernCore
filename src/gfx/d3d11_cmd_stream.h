@@ -1026,6 +1026,7 @@ private:
 
 	// Per-Sim-frame replay caches & buffer snapshot helpers (d3d11_buf_snapshot.cpp):
 	static bool       IsBufShadowRangeValid(const DynBufReplayInfo &info, uint64_t reqStart, uint64_t reqEnd);
+	DynBufReplayInfo *FindDynBufStat(ID3D11Buffer *buf);
 	void              HandleUploadBuffer(const FrameCmdBuffer &buf, const CmdUploadBuffer &c, bool isReplay,
 	                                     bool keepReplay, bool profExec, uint64_t &qUpBuf, uint32_t &cUpBuf);
 	void              FlushSkippedSimVbUpload(DynBufReplayInfo &info, const FrameCmdBuffer &buf);
@@ -1057,6 +1058,7 @@ private:
 	void              MarkIndexedBuffersNotPromoted(const FrameCmdBuffer &buf, const CmdDrawIndexed &c, bool replayExecutes);
 	static uint32_t   PrimToVertCountHelper(D3DPRIMITIVETYPE pt, uint32_t n);
 	std::vector<DynBufReplayInfo> m_dynBufStats;
+	size_t                        m_lastDynBufIdx       = 0;
 	std::vector<UpDrawSpan>       m_upCache;
 	std::vector<DynPrimSpan>      m_dynPrimCache;
 	std::vector<DynIdxSpan>       m_dynIdxCache;

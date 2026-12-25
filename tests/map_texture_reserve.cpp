@@ -52,6 +52,55 @@ template struct Access<Reserve, &ProxyD3D11Device9::m_mapReserve>;
 template struct Access<Work, &MapTextureReserve::m_work>;
 template struct Access<StartReserve, &ProxyD3D11Device9::StartMapTextureReserve>;
 
+static bool TestArizonaBurstAndLargeShape(ID3D11Device *gpu)
+{
+	MapTextureReserve reserve;
+	if (!reserve.Start(gpu, 1024u, MapTextureReserve::kMaxBins, 1024u)) return false;
+	const auto take = [&](const D3D11_TEXTURE2D_DESC &desc) {
+		ID3D11Texture2D *tex = nullptr;
+		ID3D11ShaderResourceView *srv = nullptr, *mip0 = nullptr;
+		const auto res = reserve.Take(desc, tex, srv, mip0);
+		if (mip0) mip0->Release();
+		if (srv) srv->Release();
+		if (tex) tex->Release();
+		return res;
+	};
+	const auto fill = [&] {
+		reserve.EndFrame(false);
+		WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
+	};
+
+	// 1. Verify >16 distinct shapes fit without NoSlot (Arizona mixed DXT1/DXT3/DXT5/BGRA8 bursts).
+	for (UINT i = 0; i < 32u; ++i) {
+		const D3D11_TEXTURE2D_DESC d{ 64u + 4u * i, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+		                              D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+		if (take(d) == mc::MapReserveResult::NoSlot || take(d) == mc::MapReserveResult::NoSlot) return false;
+	}
+	// 2. Verify a 40-texture single-shape burst (exceeding legacy kBatch=16) is fully served on repeat.
+	const D3D11_TEXTURE2D_DESC burstDesc{ 256u, 256u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+	                                      D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	for (UINT i = 0; i < 40u; ++i) {
+		if (take(burstDesc) == mc::MapReserveResult::NoSlot) return false;
+	}
+	// 3. Verify 1024x1024 BC1 is supported when maxDim=1024.
+	const D3D11_TEXTURE2D_DESC largeDesc{ 1024u, 1024u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+	                                      D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	if (take(largeDesc) == mc::MapReserveResult::Unsupported || take(largeDesc) == mc::MapReserveResult::Unsupported)
+		return false;
+
+	fill();
+
+	unsigned burstHits = 0u;
+	for (UINT i = 0; i < 40u; ++i)
+		if (take(burstDesc) == mc::MapReserveResult::Ready) ++burstHits;
+	const bool largeHit = take(largeDesc) == mc::MapReserveResult::Ready && take(largeDesc) == mc::MapReserveResult::Ready;
+	const D3D11_TEXTURE2D_DESC d31{ 64u + 4u * 31u, 64u, 1u, 1u, DXGI_FORMAT_BC1_UNORM, {1, 0},
+	                                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	const bool shape32Hit = take(d31) == mc::MapReserveResult::Ready;
+	std::printf("Arizona expanded reserve: burst=%u/40 large1024=%d shape32=%d\n", burstHits, largeHit, shape32Hit);
+	return burstHits == 40u && largeHit && shape32Hit;
+}
+
 static bool TestReserveReassignment(ID3D11Device *gpu, bool exhaustPages)
 {
 	MapTextureReserve reserve;
@@ -239,6 +288,7 @@ int main(int argc, char **argv)
 	dev->Release();
 	ok &= TestReserveReassignment(warp, false);
 	ok &= TestReserveReassignment(warp, true);
+	ok &= TestArizonaBurstAndLargeShape(warp);
 	warp->Release();
 	return ok && before == 36 && sync == 0 ? 0 : 1;
 }

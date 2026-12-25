@@ -167,10 +167,13 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 {
 	auto *dev = m_presenter.Device();
 	// Reserve textures stay on the rendering adapter, including when another adapter presents them.
+	// Arizona streams 100-380 mixed DXT1/DXT3/DXT5/BGRA8 textures per burst across 30+ shapes (#258, #390502).
 	const uint32_t vramMb = m_presenter.AdapterVramMb();
-	const unsigned pages = (vramMb >= 3072u) ? 512u : 256u; // 32 MiB on >=3 GB GPUs for DXT1+DXT5+BGRA8 bursts (#258)
+	const unsigned pages  = (vramMb >= 3072u) ? 1024u : 512u; // 64 MiB on >=3 GB GPUs, 32 MiB on 2 GB GPUs
+	const unsigned maxDim = (vramMb >= 3072u) ? 1024u : 512u;
 	return MapTextureReserve::Supported(dev, SentinelEnv().hasArizona, m_presenter.IsVirtualGpu(),
-	                                    vramMb) && m_mapReserve.Start(dev, pages);
+	                                    vramMb) &&
+	       m_mapReserve.Start(dev, pages, MapTextureReserve::kMaxBins, maxDim);
 }
 
 bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)

@@ -82,8 +82,64 @@ struct RwxPageCache {
 	}
 };
 
-// IAT-only (0 .text bytes touched) cache for KERNEL32!VirtualProtect in azmp.dll/samp.dll to eliminate
-// per-ped NtProtectVirtualMemory TLB-shootdown storms in 50-80 player crowds (#206).
+// 16-entry 4 KB page cache for per-draw PAGE_READONLY <-> PAGE_READWRITE data vtable toggles
+// (e.g. arizona.asi arizona_attach_render patching 8 bytes of IDirect3DDevice9 vtable every frame).
+struct RoDataPageCache {
+	static constexpr uint32_t kCap = 16u;
+	static constexpr size_t   kMaxBytes = 64u;
+	struct Entry {
+		uintptr_t page = 0u;
+		uint32_t  origProt = 0u;
+	};
+	Entry    entries[kCap]{};
+	uint32_t nextVictim = 0u;
+
+	void Clear() {
+		for (uint32_t i = 0u; i < kCap; ++i) entries[i] = {};
+		nextVictim = 0u;
+	}
+
+	static bool IsEligible(uintptr_t addr, size_t size, uintptr_t &outPage) {
+		if (!addr || size == 0u || size > kMaxBytes) return false;
+		return RwxPageCache::IsSinglePage(addr, size, outPage);
+	}
+
+	bool Lookup(uintptr_t page, uint32_t &outOrigProt) const {
+		if (!page) return false;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == page) {
+				outOrigProt = entries[i].origProt;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void Insert(uintptr_t page, uint32_t origProt) {
+		if (!page || !origProt) return;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == page) { entries[i].origProt = origProt; return; }
+		}
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page == 0u) { entries[i] = { page, origProt }; return; }
+		}
+		entries[nextVictim] = { page, origProt };
+		nextVictim = (nextVictim + 1u) % kCap;
+	}
+
+	void EvictRange(uintptr_t addr, size_t size) {
+		if (!addr || size == 0u) return;
+		const uintptr_t first = addr & ~static_cast<uintptr_t>(0xFFFu);
+		const uintptr_t end   = addr + size - 1u;
+		const uintptr_t last  = (end >= addr) ? (end & ~static_cast<uintptr_t>(0xFFFu)) : first;
+		for (uint32_t i = 0u; i < kCap; ++i) {
+			if (entries[i].page >= first && entries[i].page <= last) entries[i] = {};
+		}
+	}
+};
+
+// IAT-only (0 .text bytes touched) cache for KERNEL32!VirtualProtect in azmp.dll/samp.dll/arizona.asi
+// to eliminate per-ped/per-attachment NtProtectVirtualMemory TLB-shootdown storms (#206, #390502).
 bool InstallVirtualProtectRwxCache();
 void InvalidateVirtualProtectRwxCache(uintptr_t addr, size_t size);
 

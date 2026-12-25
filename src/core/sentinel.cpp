@@ -260,8 +260,9 @@ void SentinelBootBegin()
 	        g_env.isGta10US, g_env.isLAA, g_env.initFreeVaMB, g_env.hasLocalD3D9,
 	        g_env.hasArizona, g_env.hasAmazing, g_env.hasFLA, g_env.hasModLoader, g_env.hasSAMPFUNCS,
 	        g_env.hasMoonLoader, g_env.hasOBS, target);
-	if (GetModuleHandleA("FramerateVigilante.SA.dll") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.dll"))
-		LogInfo("Env: FramerateVigilante.SA.dll detected (calls VirtualProtect per tick; ModernCore already handles FPS physics)");
+	if (GetModuleHandleA("FramerateVigilante.SA.dll") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.dll") ||
+	    GetModuleHandleA("FramerateVigilante.SA.asi") != nullptr || FileExistsInExeDir("FramerateVigilante.SA.asi"))
+		LogInfo("Env: FramerateVigilante detected (calls VirtualProtect per tick; ModernCore already handles FPS physics)");
 	if (GetModuleHandleA("crashes.asi") != nullptr || FileExistsInExeDir("crashes.asi")) {
 		LogInfo("Env: CrashesAsi=1 (post-spawn hooks detected; vehicle shadows chained via call sites)");
 		if (g_env.hasFLA)

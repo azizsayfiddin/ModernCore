@@ -70,7 +70,7 @@ bool ProvideLiveView1000Hz(D3DMATRIX &outView, float &outSubTickAlpha, float &ou
 bool IsMenuActiveBridge()
 {
 	uint8_t m = 0;
-	mc::SafeReadBytes(reinterpret_cast<const void *>(mc::gta::kFrontEndMenuActive), &m, 1);
+	mc::FastReadGtaBytes(reinterpret_cast<const void *>(mc::gta::kFrontEndMenuActive), &m, 1);
 	// Only suppress decoupled Replay in GTA's real 2D ESC pause menu; chat/dialogs/TAB/CEF/mimgui keep
 	// full RenderFPS while Camera1000Hz freezes mouse-look and World2D skips UI anchors.
 	return m != 0;

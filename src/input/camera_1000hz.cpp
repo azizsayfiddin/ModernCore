@@ -554,7 +554,7 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	next.vehicleAttached = IsVehicleTarget(next.mode);
 	if (!next.vehicleAttached && IsGta10US()) {
 		void *lp = nullptr;
-		if (SafeReadBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &lp, sizeof(lp)) && lp)
+		if (FastReadGtaBytes(reinterpret_cast<const void *>(0x00B6F5F0u), &lp, sizeof(lp)) && lp)
 			next.vehicleAttached = (mc::retained::ResolveLocalOrSurfVehicle(lp, nullptr) != nullptr);
 	}
 	// Smooth 3rd-person aim enter/exit (MODE_FOLLOWPED 4 <-> MODE_AIMWEAPON 53) on the same ped is continuous
@@ -640,10 +640,10 @@ void Camera1000Hz::PublishSimView(const D3DMATRIX &simView, const D3DMATRIX &sim
 	const uint32_t mIdx = (next.mode >= 0 && next.mode < static_cast<int16_t>(kMaxCamMode)) ? static_cast<uint32_t>(next.mode) : 0u;
 	CalibEntry &cal = m_calib[mIdx];
 	uint8_t curXInv = 0, curYInv = 1; float curAccelH = cal.lastAccelH, curAccelV = cal.lastAccelV;
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMousePointerXInvert), &curXInv, 1);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMousePointerYInvert), &curYInv, 1);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMouseAccelHorz), &curAccelH, 4);
-	SafeReadBytes(reinterpret_cast<const void *>(gta::kMouseAccelVert), &curAccelV, 4);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMousePointerXInvert), &curXInv, 1);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMousePointerYInvert), &curYInv, 1);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMouseAccelHorz), &curAccelH, 4);
+	FastReadGtaBytes(reinterpret_cast<const void *>(gta::kMouseAccelVert), &curAccelV, 4);
 	const bool accelChg = (isfinite(curAccelH) && curAccelH > 1e-6f && fabsf(curAccelH - cal.lastAccelH) > 1e-7f) || (isfinite(curAccelV) && curAccelV > 1e-6f && fabsf(curAccelV - cal.lastAccelV) > 1e-7f);
 	const bool needEmp = (cal.yawHits == 0u && !cal.empSeeded) && ((next.mode != 4 && m_calib[4].yawHits >= 2u) || (next.mode != 53 && m_calib[53].yawHits >= 2u));
 	if (!cal.seeded || cal.xInv != curXInv || cal.yInv != curYInv || accelChg || needEmp) SeedModeCalibration(next.mode, cal);

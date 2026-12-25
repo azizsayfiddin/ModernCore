@@ -29,7 +29,7 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 // Dedicated [RenderThread] owning ID3D11DeviceContext, IDXGISwapChain1, and D3D11Executor.
 class D3D11Presenter {
 public:
-	static constexpr int kNumSlots = 4; // Quad-buffered: 1 pinned replay, 1 queued Sim, 1 Sim write, 1 offscreen flush
+	static constexpr int kNumSlots = 8; // Octa-buffered: 1 replay + 1 pending VS/exec + 6 Sim queue cushion (eliminates Async VS waitSlot stalls)
 	static constexpr UINT kSwapBufferCount = 8u; // Aligned with dynamic MaxFrameLatency(8): eliminates WAS_STILL_DRAWING
 	static constexpr int kGpuQuerySlots = 3;
 	static constexpr int kGpuPaceSlots  = 4; // Adaptive 1-4 in-flight GPU pace fence slots (< kSwapBufferCount=8)
@@ -352,6 +352,16 @@ private:
 	int64_t                   m_fpsWindowQpc        = 0;
 	int64_t                   m_lastPresentQpc      = 0;
 	int64_t                   m_lastReadbackDoneQpc = 0;
+	uint32_t                  m_rbBurstCount        = 0u; // Consecutive readbacks within one Sim frame (#390502)
+	void RecordReadbackDone() noexcept {
+		LARGE_INTEGER rbDone{};
+		QueryPerformanceCounter(&rbDone);
+		if (m_lastReadbackDoneQpc > 0 && (rbDone.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 12LL) / 1000LL)
+			m_rbBurstCount = (m_rbBurstCount < 32u) ? (m_rbBurstCount + 1u) : 32u;
+		else
+			m_rbBurstCount = 1u;
+		m_lastReadbackDoneQpc = rbDone.QuadPart;
+	}
 	PresentSchedule           m_presentSchedule{}; // [RenderThread]
 	int64_t                   m_lastFocusCheckQpc = 0;
 	uint32_t                  m_downsampleCounter = 0;

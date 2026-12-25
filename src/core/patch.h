@@ -27,6 +27,8 @@ bool IsReadableRange(const void *addr, size_t size);
 bool IsExecutableCodeAddr(uintptr_t addr);
 bool ValidateJumpChainExecutable(void *entry, uintptr_t *outBadAddr = nullptr);
 bool SafeReadBytes(const void *src, void *dst, size_t size);
+// Fast SEH-guarded read for verified GTA 1.0 US addresses on hot per-tick/per-emitter paths (zero VirtualQuery).
+bool FastReadGtaBytes(const void *src, void *dst, size_t size);
 bool PatchBytes(uintptr_t addr, const void *expect, const void *data, size_t n);
 using PatchProtRestoreCallbackFn = void (*)(uintptr_t addr, size_t size);
 inline std::atomic<PatchProtRestoreCallbackFn> g_patchProtRestoreCb{ nullptr };

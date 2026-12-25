@@ -57,6 +57,7 @@ struct PreRenderList {
 };
 PreRenderList g_preLists[4]{}; // [SimThread]
 InsertSortedFn g_fnInsertSorted  = nullptr;
+const volatile uint8_t *g_insertSkipFlag = nullptr; // Verified external bool skip flag (e.g. arizona.asi+0x1CDF0)
 
 inline int32_t Rel32(const void *from, const void *to)
 {
@@ -210,6 +211,13 @@ bool __cdecl HkInsertEntityIntoSortedListFast(uint8_t *ent, float dist)
 	return g_fnInsertSorted(list, nullptr, &item) != nullptr;
 }
 
+bool __cdecl HkInsertEntityIntoSortedListGuarded(uint8_t *ent, float dist)
+{
+	if (g_insertSkipFlag && *g_insertSkipFlag != 0u)
+		return false;
+	return HkInsertEntityIntoSortedListFast(ent, dist);
+}
+
 } // namespace
 
 int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, void *insertSortedFn)
@@ -247,37 +255,59 @@ int InstallRendererPreAndInsertOpt(uintptr_t modelInfoPtrs, bool unsignedId, voi
 
 	// 2. Patch the 4 GTA call sites to CVisibilityPlugins::InsertEntityIntoSortedList (0x734570)
 	//    so non-CObjects bypass third-party 7B SMC hooks while CObjects forward identically.
-	int insSites = 0;
-	int insTaken  = 0;
+	int insSites   = 0;
+	int insChained = 0;
+	int insTaken   = 0;
 	if (g_fnInsertSorted) {
 		static constexpr uintptr_t kCallSites[4] = { 0x005534D1u, 0x0055350Cu, 0x0055455Au, 0x00553C45u };
 		for (uintptr_t at : kCallSites) {
 			uint8_t before[5] = { 0xE8u, 0, 0, 0, 0 };
 			const int32_t r0 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(0x00734570u));
 			memcpy(before + 1, &r0, 4);
-			if (!SafeMatch(at, before, 5)) {
-				// Another mod owns this call site. Say which one, once: "InsertFastSites=2/4"
-				// alone is what made #186 unreportable.
-				++insTaken;
-				uint8_t actual[5]{};
-				const auto probe = SafeReadBytes(reinterpret_cast<const void *>(at), actual, sizeof(actual))
-					? ProbeSite(actual, sizeof(actual), at)
-					: mc::SiteProbe{ mc::SiteShape::kUnreadable, 0 };
-				char owner[160]{};
-				AppendModForAddr(owner, sizeof(owner), probe.target ? probe.target : at);
-				LogWarn("RendererOpt [Pre/Ins]: call site 0x%08X not patched - %s (%s)",
-				        static_cast<unsigned>(at), mc::SiteShapeNote(probe.shape), owner);
+			if (SafeMatch(at, before, 5)) {
+				uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
+				const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListFast));
+				memcpy(after + 1, &r1, 4);
+				if (PatchBytes(at, before, after, 5)) ++insSites;
 				continue;
 			}
-			uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
-			const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListFast));
-			memcpy(after + 1, &r1, 4);
-			if (PatchBytes(at, before, after, 5)) ++insSites;
+			// Check for a verified bool-skip wrapper (e.g. arizona.asi+0x1CDF0) forwarding directly to 0x00734570.
+			uint8_t actual[5]{};
+			const auto probe = SafeReadBytes(reinterpret_cast<const void *>(at), actual, sizeof(actual))
+				? ProbeSite(actual, sizeof(actual), at)
+				: mc::SiteProbe{ mc::SiteShape::kUnreadable, 0 };
+			uint8_t wrapBytes[18]{};
+			uintptr_t flagAddr = 0u, origSlot = 0u;
+			uint32_t origTarget = 0u;
+			if (probe.shape == mc::SiteShape::kCall && probe.target >= 0x10000u &&
+			    SafeReadBytes(reinterpret_cast<const void *>(probe.target), wrapBytes, sizeof(wrapBytes)) &&
+			    MatchBoolSkipInsertWrapper(wrapBytes, flagAddr, origSlot) &&
+			    IsReadableRange(reinterpret_cast<const void *>(flagAddr), 1u) &&
+			    SafeReadBytes(reinterpret_cast<const void *>(origSlot), &origTarget, sizeof(origTarget)) &&
+			    origTarget == 0x00734570u &&
+			    (!g_insertSkipFlag || g_insertSkipFlag == reinterpret_cast<const volatile uint8_t *>(flagAddr))) {
+				g_insertSkipFlag = reinterpret_cast<const volatile uint8_t *>(flagAddr);
+				uint8_t after[5] = { 0xE8u, 0, 0, 0, 0 };
+				const int32_t r1 = Rel32(reinterpret_cast<const void *>(at), reinterpret_cast<const void *>(&HkInsertEntityIntoSortedListGuarded));
+				memcpy(after + 1, &r1, 4);
+				if (PatchBytes(at, actual, after, 5)) {
+					++insSites;
+					++insChained;
+					continue;
+				}
+			}
+			// Another mod owns this call site. Say which one, once: "InsertFastSites=2/4"
+			// alone is what made #186 unreportable.
+			++insTaken;
+			char owner[160]{};
+			AppendModForAddr(owner, sizeof(owner), probe.target ? probe.target : at);
+			LogWarn("RendererOpt [Pre/Ins]: call site 0x%08X not patched - %s (%s)",
+			        static_cast<unsigned>(at), mc::SiteShapeNote(probe.shape), owner);
 		}
 	}
 	if (insSites > 0) done |= (insSites << 4);
-	LogInfo("RendererOpt [Pre/Ins]: PreRndFull=%d InsertFastSites=%d/4 (taken by other modules: %d)",
-	        (done & 1), insSites, insTaken);
+	LogInfo("RendererOpt [Pre/Ins]: PreRndFull=%d InsertFastSites=%d/4 (chained=%d, taken by other modules: %d)",
+	        (done & 1), insSites, insChained, insTaken);
 	return done;
 }
 

@@ -188,6 +188,15 @@ bool SafeReadBytes(const void *src, void *dst, size_t size)
 	return SafeReadBytesSeh(src, dst, size);
 }
 
+bool FastReadGtaBytes(const void *src, void *dst, size_t size)
+{
+	const uintptr_t addr = reinterpret_cast<uintptr_t>(src);
+	if (addr < 0x10000u || !dst || !size || addr > UINTPTR_MAX - size || !IsGta10US())
+		return false;
+	ScopedSehProbe probe;
+	return SafeReadBytesSeh(src, dst, size);
+}
+
 bool PatchBytes(uintptr_t addr, const void *expect, const void *data, size_t n)
 {
 	if (!addr || !data || !n)
