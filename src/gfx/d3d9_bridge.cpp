@@ -8,6 +8,7 @@
 #include "font_atlas.h"
 #include "../core/config.h"
 #include "../core/debug_session.h"
+#include "../core/full_log.h"
 #include "../core/log.h"
 #include "../core/patch.h"
 #include "../core/samp_detect.h"
@@ -519,6 +520,7 @@ LRESULT CALLBACK hkGameWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 		               : CallWindowProcA(previous, hwnd, msg, wParam, lParam);
 	}
 
+	if (FullLogOn()) FullLogWindowMessage(msg, wParam, lParam);
 	if (msg == WM_DESTROY || msg == WM_NCDESTROY)
 		LogMarkShutdown();
 

@@ -6,6 +6,7 @@
 #include "../core/config.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_diag.h"
+#include "../core/full_log.h"
 #include "../core/raster_read.h"
 #include "../core/debug_session.h"
 #include "../core/log.h"
@@ -20,6 +21,13 @@
 namespace mc::gfx {
 
 namespace {
+
+unsigned long long FullLogElapsedUs(int64_t start, int64_t finish)
+{
+	LARGE_INTEGER freq{};
+	QueryPerformanceFrequency(&freq);
+	return finish > start ? static_cast<unsigned long long>((finish - start) * 1000000ll / freq.QuadPart) : 0ull;
+}
 
 UINT ComputeMipLevels(UINT w, UINT h, UINT req)
 {
@@ -172,6 +180,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 			Diag().RecordTextureCreation(dq, w, h, static_cast<uint32_t>(fmt), mips);
 			if (IsDebugSessionActive()) { static LARGE_INTEGER fq{}; if (!fq.QuadPart) QueryPerformanceFrequency(&fq); DebugSessionRecordTexCreate(w, h, static_cast<uint32_t>(fmt), mips, fq.QuadPart ? static_cast<float>(static_cast<double>(dq) * 1000.0 / static_cast<double>(fq.QuadPart)) : 0.0f); }
 		}
+		if (FullLogOn())
+			FullLog("TEX_CREATE %ux%u mips=%u fmt=0x%X usage=0x%X pool=%u hr=0x%08X us=%llu", w, h, mips, static_cast<unsigned>(fmt),
+			        static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr), FullLogElapsedUs(tc0.QuadPart, tc1.QuadPart));
 		if (FAILED(hr) || !tex) {
 			if (ShouldLogAnomaly(Diag().texCreateFail, 16u)) {
 				LogWarn("CreateTexture failed (%ux%u mips=%u usage=0x%X fmt=0x%X dxgi=%u hr=0x%08X)",
@@ -249,6 +260,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateCubeTexture(UINT edge, UINT l
 
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateCubeTexture %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 
@@ -293,6 +306,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 	ID3D11Buffer *buf = nullptr;
 	if (dev && !m_presenter.IsDeviceRemoved()) {
 		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
+		if (FullLogOn()) FullLog("VB_CREATE bytes=%u usage=0x%X pool=%u hr=0x%08X", len, static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr));
 		if (FAILED(hr) || !buf) {
 			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
 				return D3DERR_OUTOFVIDEOMEMORY;
@@ -332,6 +346,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 	ID3D11Buffer *buf = nullptr;
 	if (dev && !m_presenter.IsDeviceRemoved()) {
 		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
+		if (FullLogOn()) FullLog("IB_CREATE bytes=%u usage=0x%X pool=%u hr=0x%08X", len, static_cast<unsigned>(usage), static_cast<unsigned>(pool), static_cast<unsigned>(hr));
 		if (FAILED(hr) || !buf) {
 			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
 				return D3DERR_OUTOFVIDEOMEMORY;
@@ -368,6 +383,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateRenderTarget(UINT w, UINT h, 
 	                         D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0u, 0u };
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateRenderTarget %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 	ID3D11RenderTargetView *rtv = nullptr; ID3D11ShaderResourceView *srv = nullptr;
@@ -415,6 +432,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateDepthStencilSurface(UINT w, U
 	                         D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0u, 0u };
 	ID3D11Texture2D *tex = nullptr;
 	const HRESULT hrTex = dev->CreateTexture2D(&td, nullptr, &tex);
+	if (FullLogOn())
+		FullLog("CreateDepthStencilSurface %ux%u mips=%u samples=%u fmt=0x%X hr=0x%08X", td.Width, td.Height, td.MipLevels, td.SampleDesc.Count, static_cast<unsigned>(fmt), static_cast<unsigned>(hrTex));
 	if (loss.Observe(dev, hrTex)) return D3DERR_DEVICELOST;
 	if (FAILED(hrTex) || !tex) return TextureCreateError(hrTex);
 	D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
@@ -701,6 +720,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexShader(CONST DWORD *fun
 		}
 	}
 	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts);
+	if (FullLogOn()) FullLog("VS_CREATE dwords=%zu hash=0x%016llX ok=%d", n, static_cast<unsigned long long>(ts.hash), transpiled ? 1 : 0);
 	if (!transpiled && ShouldLogAnomaly(Diag().shaderFail, 16u))
 		LogWarn("CreateVertexShader: D3D9 shader transpile failed (dwords=%zu, hash=0x%016llX) -> FFP fallback", n, static_cast<unsigned long long>(ts.hash));
 	if (trace) LogInfo("DIAG: VS%u transpile returned ok=%d", trace, transpiled);
@@ -721,6 +741,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreatePixelShader(CONST DWORD *func
 	// Keep workers out of shader creation during device bootstrap under a launcher.
 	const bool canOverlap = m_presenter.MeasuredRenderFps() > 0.0f && !m_presenter.IsDeviceRemoved();
 	const bool transpiled = TranspileD3D9Shader(m_presenter.Device(), func, n, ts, canOverlap);
+	if (FullLogOn()) FullLog("PS_CREATE dwords=%zu hash=0x%016llX ok=%d", n, static_cast<unsigned long long>(ts.hash), transpiled ? 1 : 0);
 	if (!transpiled && ShouldLogAnomaly(Diag().shaderFail, 16u))
 		LogWarn("CreatePixelShader: D3D9 shader transpile failed (dwords=%zu, hash=0x%016llX) -> FFP fallback", n, static_cast<unsigned long long>(ts.hash));
 	if (trace) LogInfo("DIAG: PS%u transpile returned ok=%d", trace, transpiled);
@@ -1413,6 +1434,9 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 	LARGE_INTEGER finish{};
 	if (times && QueryPerformanceCounter(&finish)) {
 		const auto frame = CurrentFrameId();
+		if (FullLogOn())
+			FullLog("READBACK [%s] %ux%u fmt=0x%X pool=%u path=%u ok=%d us=%llu", reason ? reason : "?", w, h, static_cast<unsigned>(surf->Desc().Format),
+			        static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path), ok ? 1 : 0, FullLogElapsedUs(start.QuadPart, finish.QuadPart));
 		const auto phases = rageId ? stamps.SplitSubmit(start.QuadPart, finish.QuadPart) : ReadbackPhaseTicks{};
 		m_dbgReads.Record(frame, start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h, phases);
 		if (phases.valid) DebugSessionRecordReadbackPhases(rageId, frame, submittedSeq, w, h, ok, phases);

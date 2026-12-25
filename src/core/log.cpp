@@ -2,6 +2,7 @@
 #include "log.h"
 #include "config.h"
 #include "crash_record.h"
+#include "full_log.h"
 #include "issue_reporter.h"
 #include "patch.h"
 #include "stall_progress.h"
@@ -79,6 +80,7 @@ void WriteLine(const char *level, const char *fmt, va_list args)
 			FlushFileBuffers(g_logFile);
 	}
 	ReleaseSRWLockExclusive(&g_logLock);
+	FullLog("[%s] %s", level, msg);
 }
 
 
@@ -287,6 +289,9 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	CrashBuffer &buffer = reportable ? s_report : s_local;
 	if (buffer.written.exchange(true, std::memory_order_relaxed))
 		return;
+	FullLog("CRASH code=0x%08X at 0x%08X, details in ModernCore.log", static_cast<unsigned>(code),
+	        static_cast<unsigned>(reinterpret_cast<uintptr_t>(exception.ExceptionAddress)));
+	FullLogFlushNow();
 
 	const wchar_t *logW = LogPathW();
 	HANDLE hf = (logW && logW[0] != L'\0')
@@ -592,6 +597,7 @@ void RecordLifecycle(LifecycleEvent ev, uint32_t data0, uint32_t data1)
 	e.ev     = ev;
 	e.d0     = data0;
 	e.d1     = data1;
+	FullLog("EVENT %s %u %u", EventName(ev), data0, data1);
 }
 
 void InstallPassiveCrashObserver()
