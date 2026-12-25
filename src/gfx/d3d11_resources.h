@@ -9,6 +9,7 @@
 #include <string.h>
 #include <vector>
 
+#include "texture_backup.h"
 #include "tex_array_pool.h"
 
 namespace mc::gfx {
@@ -347,6 +348,9 @@ public:
 	                        bool pooled = false, DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN);
 	[[nodiscard]] bool EnsureCpuBuf(bool zeroInit = false);
 	bool TryTrimCpuBufIfTransient(bool forceDrop = false);
+	void SaveBackup();
+	void DropBackup() { FreeTextureBackup(m_backup); } // The GPU copy changed, the saved pixels are stale.
+	const TextureBackup &Backup() const { return m_backup; }
 	ID3D11RenderTargetView *EnsureRtv();
 
 	ID3D11Texture2D          *D3DTex() const { return m_tex; }
@@ -436,6 +440,7 @@ private:
 	DXGI_FORMAT               m_shadowFmt    = DXGI_FORMAT_UNKNOWN;
 	RECT                      m_lockRect{};
 	RawByteBuf                m_cpuBuf;
+	TextureBackup             m_backup;
 	std::atomic<uint32_t>     m_inflightUploads{ 0u };
 	std::atomic<uint32_t>     m_locked{ 0u }; // [Atomic: SimThread->Any] guards m_cpuBuf against UAF trim while locked
 	int                       m_cpuPitch = 0;
@@ -541,6 +546,8 @@ public:
 		for (auto *s : m_surfs) if (s) s->SwapTexAndSrv(newTex, newSrv);
 	}
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0 && !m_isDepth; }
 	static const void        *StaticVtbl() { return s_vtbl; }
 
 	uint32_t m_lastRetainFrame   = 0;
@@ -592,6 +599,7 @@ private:
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips     = false;
 	bool                      m_canGenMips      = false;
+	bool                      m_pixelsLost      = false;
 	bool                      m_isDepth         = false;
 	bool                      m_poolable        = false;
 	bool                      m_wantSrvMip0     = false;
@@ -663,6 +671,8 @@ public:
 	}
 	uint64_t                  UniqueId() const { return m_uniqueId; }
 	bool                      RebuildForNewDevice(ID3D11Device *dev, ID3D11DeviceContext *ctx);
+	// The last rebuild had nothing to refill this texture from. Render targets are redrawn, so they do not count.
+	bool                      PixelsLost() const { return m_pixelsLost && (m_usage & D3DUSAGE_RENDERTARGET) == 0; }
 	uint32_t m_lastRetainFrame = 0;
 
 private:
@@ -675,6 +685,7 @@ private:
 	D3DFORMAT                 m_fmt;
 	D3DPOOL                   m_pool;
 	bool                      m_autoGenMips = false;
+	bool                      m_pixelsLost  = false;
 	DWORD                     m_prio     = 0;
 	DWORD                     m_lod      = 0;
 	uint64_t                  m_uniqueId = 0;

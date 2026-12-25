@@ -715,32 +715,32 @@ void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 		D3D11Presenter *presenter;
 		LivePtrArray<D11Texture9> *texs;
 		LivePtrArray<D11CubeTexture9> *cubes;
-		uint32_t ok; bool aborted;
-	} texCtx{ &m_presenter, &texs, &cubes, 0u, false };
+		uint32_t ok, blank; bool aborted;
+	} texCtx{ &m_presenter, &texs, &cubes, 0u, 0u, false };
 	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
 				uint32_t done = 0u, failStreak = 0u;
-				auto step = [&](bool ok) -> bool {
-					if (ok) { ++tc->ok; failStreak = 0u; } else { ++failStreak; }
+				auto step = [&](bool ok, bool lost) -> bool {
+					if (ok) { ++tc->ok; tc->blank += lost ? 1u : 0u; failStreak = 0u; } else { ++failStreak; }
 					if ((++done % kTexRebuildFlushInterval) == 0u) { if (rctx) rctx->Flush(); tc->presenter->TouchRenderHeartbeat(); }
 					if (!ok && ShouldAbortDeviceLossRebuild(rdev->GetDeviceRemovedReason(), failStreak)) { tc->aborted = true; return false; }
 					return true;
 				};
-				for (auto *t : *tc->texs)  if (!step(t->RebuildForNewDevice(rdev, rctx))) return;
-				for (auto *c : *tc->cubes) if (!step(c->RebuildForNewDevice(rdev, rctx))) return;
+				for (auto *t : *tc->texs)  if (!step(t->RebuildForNewDevice(rdev, rctx), t->PixelsLost())) return;
+				for (auto *c : *tc->cubes) if (!step(c->RebuildForNewDevice(rdev, rctx), c->PixelsLost())) return;
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
 			uint32_t failStreak = 0u;
-			for (auto *t : texs)  if (t->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
+			for (auto *t : texs)  if (t->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; texCtx.blank += t->PixelsLost(); failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
 			if (!texCtx.aborted)
-				for (auto *c : cubes) if (c->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
+				for (auto *c : cubes) if (c->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; texCtx.blank += c->PixelsLost(); failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
 		}
 	}
 	okTex += texCtx.ok;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
-	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu blank=%u buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
+	        okTex, texs.size() + cubes.size(), texCtx.blank, okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
 	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
 	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll();
 }
