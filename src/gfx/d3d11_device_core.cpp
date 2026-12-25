@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_device9.h"
+#include "live_res_snapshot.h"
 #include "d3d11_formats.h"
 #include "front_buffer.h"
 #include "swapchain_transition.h"
@@ -653,120 +654,95 @@ void ProxyD3D11Device9::ReleaseLiveGpuResourcesForDeviceLoss()
 	// so the dead device's refcount drops to zero and releases 32-bit VA/driver memory first.
 	RawByteBufTrim();
 	ClearTex2DPool();
-	std::vector<D11Texture9 *>      texs;
-	std::vector<D11CubeTexture9 *>  cubes;
-	std::vector<D11VertexBuffer9 *> vbs;
-	std::vector<D11IndexBuffer9 *>  ibs;
-	std::vector<D11VertexShader9 *> vss;
-	std::vector<D11PixelShader9 *>  pss;
-	std::vector<D11Surface9 *>      shadowSurfs;
-	AcquireSRWLockExclusive(&m_liveResLock);
-	texs.assign(m_liveTextures.begin(), m_liveTextures.end());
-	for (auto *t : texs) if (t) t->AddRefPrivate();
-	cubes.assign(m_liveCubes.begin(), m_liveCubes.end());
-	for (auto *c : cubes) if (c) c->AddRefPrivate();
-	vbs.assign(m_liveVbs.begin(), m_liveVbs.end());
-	for (auto *b : vbs) if (b) b->AddRefPrivate();
-	ibs.assign(m_liveIbs.begin(), m_liveIbs.end());
-	for (auto *b : ibs) if (b) b->AddRefPrivate();
-	vss.assign(m_liveVs.begin(), m_liveVs.end());
-	for (auto *s : vss) if (s) s->AddRefPrivate();
-	pss.assign(m_livePs.begin(), m_livePs.end());
-	for (auto *s : pss) if (s) s->AddRefPrivate();
-	shadowSurfs.assign(m_liveShadowSurfs.begin(), m_liveShadowSurfs.end());
-	for (auto *s : shadowSurfs) if (s) s->AddRefPrivate();
-	m_liveShadowSurfs.clear();
-	ReleaseSRWLockExclusive(&m_liveResLock);
-
-	for (auto *s : shadowSurfs) if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	for (auto *t : texs)        if (t) t->RebuildForNewDevice(nullptr, nullptr);
-	for (auto *c : cubes)       if (c) c->RebuildForNewDevice(nullptr, nullptr);
-	for (auto *b : vbs)         if (b) b->RebuildForNewDevice(nullptr);
-	for (auto *b : ibs)         if (b) b->RebuildForNewDevice(nullptr);
-	for (auto *s : vss)         if (s) s->RebuildForNewDevice(nullptr);
-	for (auto *s : pss)         if (s) s->RebuildForNewDevice(nullptr);
-
-	for (auto *t : texs)        if (t) t->ReleasePrivate();
-	for (auto *c : cubes)       if (c) c->ReleasePrivate();
-	for (auto *b : vbs)         if (b) b->ReleasePrivate();
-	for (auto *b : ibs)         if (b) b->ReleasePrivate();
-	for (auto *s : vss)         if (s) s->ReleasePrivate();
-	for (auto *s : pss)         if (s) s->ReleasePrivate();
-	for (auto *s : shadowSurfs) if (s) s->ReleasePrivate();
+	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
+	LivePtrArray<D11VertexBuffer9> vbs; LivePtrArray<D11IndexBuffer9> ibs;
+	LivePtrArray<D11VertexShader9> vss; LivePtrArray<D11PixelShader9> pss;
+	LivePtrArray<D11Surface9> shadowSurfs;
+	struct Ctx {
+		ProxyD3D11Device9 *self;
+		LivePtrArray<D11Texture9> *texs; LivePtrArray<D11CubeTexture9> *cubes;
+		LivePtrArray<D11VertexBuffer9> *vbs; LivePtrArray<D11IndexBuffer9> *ibs;
+		LivePtrArray<D11VertexShader9> *vss; LivePtrArray<D11PixelShader9> *pss;
+		LivePtrArray<D11Surface9> *shadowSurfs;
+	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs };
+	RunSrwExclusiveSehSafe(&m_liveResLock, [](void *u) {
+		auto *c = static_cast<Ctx *>(u);
+		c->texs->SnapshotFrom(c->self->m_liveTextures); c->cubes->SnapshotFrom(c->self->m_liveCubes);
+		c->vbs->SnapshotFrom(c->self->m_liveVbs);       c->ibs->SnapshotFrom(c->self->m_liveIbs);
+		c->vss->SnapshotFrom(c->self->m_liveVs);        c->pss->SnapshotFrom(c->self->m_livePs);
+		c->shadowSurfs->SnapshotFrom(c->self->m_liveShadowSurfs, true);
+	}, &ctx);
+	for (auto *s : shadowSurfs) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
+	for (auto *t : texs)        t->RebuildForNewDevice(nullptr, nullptr);
+	for (auto *c : cubes)       c->RebuildForNewDevice(nullptr, nullptr);
+	for (auto *b : vbs)         b->RebuildForNewDevice(nullptr);
+	for (auto *b : ibs)         b->RebuildForNewDevice(nullptr);
+	for (auto *s : vss)         s->RebuildForNewDevice(nullptr);
+	for (auto *s : pss)         s->RebuildForNewDevice(nullptr);
+	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
+	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll();
 }
 
 void ProxyD3D11Device9::RebuildLiveResourcesAfterDeviceLoss()
 {
 	ID3D11Device *dev = m_presenter.Device();
 	if (!dev) return;
-	std::vector<D11Texture9 *>      texs;
-	std::vector<D11CubeTexture9 *>  cubes;
-	std::vector<D11VertexBuffer9 *> vbs;
-	std::vector<D11IndexBuffer9 *>  ibs;
-	std::vector<D11VertexShader9 *> vss;
-	std::vector<D11PixelShader9 *>  pss;
-	std::vector<D11Surface9 *>      shadowSurfs;
-	AcquireSRWLockExclusive(&m_liveResLock);
-	texs.assign(m_liveTextures.begin(), m_liveTextures.end());
-	for (auto *t : texs) if (t) t->AddRefPrivate();
-	cubes.assign(m_liveCubes.begin(), m_liveCubes.end());
-	for (auto *c : cubes) if (c) c->AddRefPrivate();
-	vbs.assign(m_liveVbs.begin(), m_liveVbs.end());
-	for (auto *b : vbs) if (b) b->AddRefPrivate();
-	ibs.assign(m_liveIbs.begin(), m_liveIbs.end());
-	for (auto *b : ibs) if (b) b->AddRefPrivate();
-	vss.assign(m_liveVs.begin(), m_liveVs.end());
-	for (auto *s : vss) if (s) s->AddRefPrivate();
-	pss.assign(m_livePs.begin(), m_livePs.end());
-	for (auto *s : pss) if (s) s->AddRefPrivate();
-	shadowSurfs.assign(m_liveShadowSurfs.begin(), m_liveShadowSurfs.end());
-	for (auto *s : shadowSurfs) if (s) s->AddRefPrivate();
-	m_liveShadowSurfs.clear();
-	ReleaseSRWLockExclusive(&m_liveResLock);
-
-	for (auto *s : shadowSurfs) {
-		if (s) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
-	}
+	LivePtrArray<D11Texture9> texs; LivePtrArray<D11CubeTexture9> cubes;
+	LivePtrArray<D11VertexBuffer9> vbs; LivePtrArray<D11IndexBuffer9> ibs;
+	LivePtrArray<D11VertexShader9> vss; LivePtrArray<D11PixelShader9> pss;
+	LivePtrArray<D11Surface9> shadowSurfs;
+	struct Ctx {
+		ProxyD3D11Device9 *self;
+		LivePtrArray<D11Texture9> *texs; LivePtrArray<D11CubeTexture9> *cubes;
+		LivePtrArray<D11VertexBuffer9> *vbs; LivePtrArray<D11IndexBuffer9> *ibs;
+		LivePtrArray<D11VertexShader9> *vss; LivePtrArray<D11PixelShader9> *pss;
+		LivePtrArray<D11Surface9> *shadowSurfs;
+	} ctx{ this, &texs, &cubes, &vbs, &ibs, &vss, &pss, &shadowSurfs };
+	RunSrwExclusiveSehSafe(&m_liveResLock, [](void *u) {
+		auto *c = static_cast<Ctx *>(u);
+		c->texs->SnapshotFrom(c->self->m_liveTextures); c->cubes->SnapshotFrom(c->self->m_liveCubes);
+		c->vbs->SnapshotFrom(c->self->m_liveVbs);       c->ibs->SnapshotFrom(c->self->m_liveIbs);
+		c->vss->SnapshotFrom(c->self->m_liveVs);        c->pss->SnapshotFrom(c->self->m_livePs);
+		c->shadowSurfs->SnapshotFrom(c->self->m_liveShadowSurfs, true);
+	}, &ctx);
+	for (auto *s : shadowSurfs) s->ResetDeviceViews(nullptr, nullptr, nullptr, nullptr);
 	uint32_t okTex = 0, okBuf = 0, okShd = 0;
-	// Rebuild shaders and vertex/index buffers BEFORE textures so low-VRAM/low-VA iGPUs never
-	// exhaust VA/VRAM on thousands of textures and leave geometry buffers null (buf=133/1325).
-	for (auto *s : vss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
-	for (auto *s : pss)   if (s && s->RebuildForNewDevice(dev)) ++okShd;
-	for (auto *b : vbs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
-	for (auto *b : ibs)   if (b && b->RebuildForNewDevice(dev)) ++okBuf;
-	// Execute ID3D11DeviceContext texture uploads/GenerateMips on RenderThread to avoid cross-thread context race.
+	for (auto *s : vss) if (s->RebuildForNewDevice(dev)) ++okShd;
+	for (auto *s : pss) if (s->RebuildForNewDevice(dev)) ++okShd;
+	for (auto *b : vbs) if (b->RebuildForNewDevice(dev)) ++okBuf;
+	for (auto *b : ibs) if (b->RebuildForNewDevice(dev)) ++okBuf;
 	struct TexRebuildCtx {
-		std::vector<D11Texture9 *> *texs;
-		std::vector<D11CubeTexture9 *> *cubes;
-		uint32_t ok;
-	} texCtx{ &texs, &cubes, 0u };
+		D3D11Presenter *presenter;
+		LivePtrArray<D11Texture9> *texs;
+		LivePtrArray<D11CubeTexture9> *cubes;
+		uint32_t ok; bool aborted;
+	} texCtx{ &m_presenter, &texs, &cubes, 0u, false };
 	if (!texs.empty() || !cubes.empty()) {
 		if (m_presenter.CanSubmitSync()) {
 			m_presenter.RunSyncOnRenderThread([](void *u, ID3D11Device *rdev, ID3D11DeviceContext *rctx) {
 				auto *tc = static_cast<TexRebuildCtx *>(u);
-				for (auto *t : *tc->texs)
-					if (t && t->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
-				for (auto *c : *tc->cubes)
-					if (c && c->RebuildForNewDevice(rdev, rctx)) ++tc->ok;
+				uint32_t done = 0u, failStreak = 0u;
+				auto step = [&](bool ok) -> bool {
+					if (ok) { ++tc->ok; failStreak = 0u; } else { ++failStreak; }
+					if ((++done % kTexRebuildFlushInterval) == 0u) { if (rctx) rctx->Flush(); tc->presenter->TouchRenderHeartbeat(); }
+					if (!ok && ShouldAbortDeviceLossRebuild(rdev->GetDeviceRemovedReason(), failStreak)) { tc->aborted = true; return false; }
+					return true;
+				};
+				for (auto *t : *tc->texs)  if (!step(t->RebuildForNewDevice(rdev, rctx))) return;
+				for (auto *c : *tc->cubes) if (!step(c->RebuildForNewDevice(rdev, rctx))) return;
 			}, &texCtx, /*preserveReplay=*/false);
 		} else {
-			for (auto *t : texs)
-				if (t && t->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
-			for (auto *c : cubes)
-				if (c && c->RebuildForNewDevice(dev, nullptr)) ++texCtx.ok;
+			uint32_t failStreak = 0u;
+			for (auto *t : texs)  if (t->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
+			if (!texCtx.aborted)
+				for (auto *c : cubes) if (c->RebuildForNewDevice(dev, nullptr)) { ++texCtx.ok; failStreak = 0u; } else if (ShouldAbortDeviceLossRebuild(dev->GetDeviceRemovedReason(), ++failStreak)) { texCtx.aborted = true; break; }
 		}
 	}
 	okTex += texCtx.ok;
-	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu)",
-	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size());
-
-	for (auto *t : texs)        if (t) t->ReleasePrivate();
-	for (auto *c : cubes)       if (c) c->ReleasePrivate();
-	for (auto *b : vbs)         if (b) b->ReleasePrivate();
-	for (auto *b : ibs)         if (b) b->ReleasePrivate();
-	for (auto *s : vss)         if (s) s->ReleasePrivate();
-	for (auto *s : pss)         if (s) s->ReleasePrivate();
-	for (auto *s : shadowSurfs) if (s) s->ReleasePrivate();
+	LogInfo("DeviceLossRecovery: rebuilt live resources (tex=%u/%zu buf=%u/%zu shd=%u/%zu shadowCleared=%zu aborted=%d)",
+	        okTex, texs.size() + cubes.size(), okBuf, vbs.size() + ibs.size(), okShd, vss.size() + pss.size(), shadowSurfs.size(), texCtx.aborted ? 1 : 0);
+	texs.ReleaseAll(); cubes.ReleaseAll(); vbs.ReleaseAll(); ibs.ReleaseAll();
+	vss.ReleaseAll(); pss.ReleaseAll(); shadowSurfs.ReleaseAll();
 }
 
 HRESULT ProxyD3D11Device9::ResetLocked(D3DPRESENT_PARAMETERS *pPP)

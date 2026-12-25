@@ -240,7 +240,7 @@ bool PatchIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **o
 			if (!PeRvaRangeValid(bounds.imageSize, imp.Name, 1u))
 				continue;
 			const char *modName = reinterpret_cast<const char *>(base + imp.Name);
-			if (_stricmp(modName, dll) != 0)
+			if (dll && _stricmp(modName, dll) != 0)
 				continue;
 			const uint32_t oftRva = imp.OriginalFirstThunk ? imp.OriginalFirstThunk : imp.FirstThunk;
 			if (!PeRvaRangeValid(bounds.imageSize, oftRva, sizeof(IMAGE_THUNK_DATA)) ||
@@ -272,6 +272,133 @@ bool PatchIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **o
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		return false;
 	}
+}
+
+bool PatchDelayIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **orig)
+{
+	if (!mod || !fn || !hook)
+		return false;
+	__try {
+		auto *base = reinterpret_cast<uint8_t *>(mod);
+		auto *dos  = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+		if (!IsReadableRange(dos, sizeof(*dos)) || dos->e_magic != IMAGE_DOS_SIGNATURE)
+			return false;
+		auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+		if (!IsReadableRange(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE)
+			return false;
+		const auto &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+		const auto bounds = ComputePeImportDirBounds(nt->OptionalHeader.SizeOfImage, dir.VirtualAddress,
+		                                             dir.Size, sizeof(IMAGE_DELAYLOAD_DESCRIPTOR));
+		if (!bounds.valid)
+			return false;
+
+		const auto *descs = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR *>(base + bounds.dirRva);
+		const uintptr_t baseAddr = reinterpret_cast<uintptr_t>(base);
+		auto fieldToRva = [baseAddr](DWORD val, bool rvaBased) -> uint32_t {
+			if (!val) return 0u;
+			if (rvaBased) return static_cast<uint32_t>(val);
+			return (static_cast<uintptr_t>(val) >= baseAddr) ? static_cast<uint32_t>(static_cast<uintptr_t>(val) - baseAddr) : 0u;
+		};
+
+		for (uint32_t di = 0u; di < bounds.maxDescriptors && descs[di].DllNameRVA != 0u; ++di) {
+			const auto &d = descs[di];
+			const bool rvaBased = (d.Attributes.RvaBased != 0u);
+			const uint32_t nameRva = fieldToRva(d.DllNameRVA, rvaBased);
+			const uint32_t iatRva  = fieldToRva(d.ImportAddressTableRVA, rvaBased);
+			const uint32_t intRva  = fieldToRva(d.ImportNameTableRVA, rvaBased);
+			if (!nameRva || !iatRva || !intRva)
+				continue;
+			if (!PeRvaRangeValid(bounds.imageSize, nameRva, 1u) ||
+			    !PeRvaRangeValid(bounds.imageSize, iatRva, sizeof(IMAGE_THUNK_DATA)) ||
+			    !PeRvaRangeValid(bounds.imageSize, intRva, sizeof(IMAGE_THUNK_DATA)))
+				continue;
+			const char *modName = reinterpret_cast<const char *>(base + nameRva);
+			if (dll && _stricmp(modName, dll) != 0)
+				continue;
+			auto *oft = reinterpret_cast<IMAGE_THUNK_DATA *>(base + intRva);
+			auto *ft  = reinterpret_cast<IMAGE_THUNK_DATA *>(base + iatRva);
+			for (uint32_t ti = 0u; ti < kPeMaxImportThunks; ++ti) {
+				const uint32_t need = (ti + 1u) * static_cast<uint32_t>(sizeof(IMAGE_THUNK_DATA));
+				if (!PeRvaRangeValid(bounds.imageSize, intRva, need) ||
+				    !PeRvaRangeValid(bounds.imageSize, iatRva, need))
+					break;
+				if (!oft[ti].u1.AddressOfData)
+					break;
+				if (IMAGE_SNAP_BY_ORDINAL(oft[ti].u1.Ordinal))
+					continue;
+				const uint32_t ibnRva = fieldToRva(static_cast<DWORD>(oft[ti].u1.AddressOfData), rvaBased);
+				if (!ibnRva || !PeRvaRangeValid(bounds.imageSize, ibnRva, sizeof(IMAGE_IMPORT_BY_NAME)))
+					continue;
+				auto *ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME *>(base + ibnRva);
+				if (strcmp(reinterpret_cast<char *>(ibn->Name), fn) != 0)
+					continue;
+				if (orig)
+					*orig = reinterpret_cast<void *>(ft[ti].u1.Function);
+				return PatchBytes(reinterpret_cast<uintptr_t>(&ft[ti].u1.Function), nullptr, &hook, sizeof(hook));
+			}
+		}
+		return false;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
+namespace {
+
+using GetWindowLongFn = LONG(WINAPI *)(HWND, int);
+using SetWindowLongFn = LONG(WINAPI *)(HWND, int, LONG);
+GetWindowLongFn g_pGetWindowLongW = nullptr;
+GetWindowLongFn g_pGetWindowLongA = nullptr;
+SetWindowLongFn g_pSetWindowLongW = nullptr;
+SetWindowLongFn g_pSetWindowLongA = nullptr;
+
+LONG WINAPI hkDxgiGetWindowLongA(HWND hWnd, int nIndex)
+{
+	// Amazing aggmain.asi hooks GetWindowLongA with a lockless unpatch/MakeJMP sequence for nIndex != GWL_WNDPROC.
+	// Forwarding style/userdata queries to GetWindowLongW avoids torn-JMP crashes when RenderThread calls Present().
+	if (nIndex != GWL_WNDPROC && g_pGetWindowLongW)
+		return g_pGetWindowLongW(hWnd, nIndex);
+	return g_pGetWindowLongA ? g_pGetWindowLongA(hWnd, nIndex) : 0;
+}
+
+LONG WINAPI hkDxgiSetWindowLongA(HWND hWnd, int nIndex, LONG dwNewLong)
+{
+	if (nIndex != GWL_WNDPROC && g_pSetWindowLongW)
+		return g_pSetWindowLongW(hWnd, nIndex, dwNewLong);
+	return g_pSetWindowLongA ? g_pSetWindowLongA(hWnd, nIndex, dwNewLong) : 0;
+}
+
+} // namespace
+
+bool InstallAmazingDxgiWindowLongGuard()
+{
+	static std::atomic<bool> s_done{ false };
+	if (s_done.exchange(true, std::memory_order_acq_rel))
+		return true;
+	HMODULE user32 = GetModuleHandleA("user32.dll");
+	if (!user32) user32 = LoadLibraryA("user32.dll");
+	if (!user32) return false;
+	g_pGetWindowLongW = reinterpret_cast<GetWindowLongFn>(GetProcAddress(user32, "GetWindowLongW"));
+	g_pGetWindowLongA = reinterpret_cast<GetWindowLongFn>(GetProcAddress(user32, "GetWindowLongA"));
+	g_pSetWindowLongW = reinterpret_cast<SetWindowLongFn>(GetProcAddress(user32, "SetWindowLongW"));
+	g_pSetWindowLongA = reinterpret_cast<SetWindowLongFn>(GetProcAddress(user32, "SetWindowLongA"));
+	if (!g_pGetWindowLongW || !g_pSetWindowLongW) return false;
+	bool patchedAny = false;
+	const wchar_t *mods[] = { L"dxgi.dll", L"d3d11.dll" };
+	for (const wchar_t *name : mods) {
+		HMODULE hm = GetModuleHandleW(name);
+		if (!hm) continue;
+		const bool g1 = PatchDelayIat(hm, nullptr, "GetWindowLongA", reinterpret_cast<void *>(&hkDxgiGetWindowLongA), nullptr);
+		const bool g2 = PatchIat(hm, nullptr, "GetWindowLongA", reinterpret_cast<void *>(&hkDxgiGetWindowLongA), nullptr);
+		const bool s1 = PatchDelayIat(hm, nullptr, "SetWindowLongA", reinterpret_cast<void *>(&hkDxgiSetWindowLongA), nullptr);
+		const bool s2 = PatchIat(hm, nullptr, "SetWindowLongA", reinterpret_cast<void *>(&hkDxgiSetWindowLongA), nullptr);
+		if (g1 || g2 || s1 || s2) {
+			patchedAny = true;
+			LogInfo("AmazingDxgiGuard: redirected %ls WindowLongA IAT (get=%d/%d set=%d/%d)",
+			        name, g1 ? 1 : 0, g2 ? 1 : 0, s1 ? 1 : 0, s2 ? 1 : 0);
+		}
+	}
+	return patchedAny;
 }
 
 void *ResolveExportRaw(HMODULE mod, const char *exportName)
@@ -614,6 +741,93 @@ bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void
 	return true;
 }
 
+bool PatchOffsetTrampoline(uintptr_t fnAddr, const uint8_t *prefix, size_t prefixLen,
+                           const uint8_t *midExpect, size_t midLen, void *hook, void **origTrampoline)
+{
+	if (!fnAddr || !prefix || prefixLen < 1 || prefixLen > 12 || !midExpect || midLen < 5 || midLen > 12 || !hook)
+		return false;
+	if (prefixLen + midLen + 5u > 32u)
+		return false;
+	auto *entry = reinterpret_cast<uint8_t *>(fnAddr);
+	if (!IsReadableRange(entry, prefixLen + midLen))
+		return false;
+
+	// If another mod already placed a full E9 detour at function entry, chain onto it cleanly.
+	if (entry[0] == 0xE9u && prefixLen >= 5u)
+		return PatchTrampoline(fnAddr, prefixLen, nullptr, hook, origTrampoline);
+
+	// Leave entry byte 0 untouched so third-party 1-byte RET/restore toggles (0xC3 <-> prefix[0]) stay valid.
+	if ((entry[0] != prefix[0] && entry[0] != 0xC3u) ||
+	    (prefixLen > 1u && memcmp(entry + 1, prefix + 1, prefixLen - 1u) != 0))
+		return false;
+
+	const uintptr_t midAddr = fnAddr + prefixLen;
+	auto *mid = reinterpret_cast<uint8_t *>(midAddr);
+	if (mid[0] == 0xE9u) {
+		void *midTramp = nullptr;
+		if (!PatchTrampoline(midAddr, midLen, nullptr, hook, &midTramp))
+			return false;
+		if (!midTramp)
+			return true; // Idempotent re-install at midAddr.
+		if (origTrampoline) {
+			constexpr size_t kTrampBytes = 32;
+			auto *tramp = reinterpret_cast<uint8_t *>(
+				VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+			if (!tramp)
+				return false;
+			uint8_t code[kTrampBytes];
+			memset(code, 0x90, sizeof(code));
+			for (size_t i = 0; i < prefixLen; ++i)
+				code[i] = prefix[i];
+			code[prefixLen] = 0xE9u;
+			const int32_t rel = Rel32(reinterpret_cast<uintptr_t>(tramp + prefixLen),
+			                          reinterpret_cast<uintptr_t>(midTramp));
+			memcpy(code + prefixLen + 1u, &rel, 4);
+			memcpy(tramp, code, sizeof(code));
+			FlushInstructionCache(GetCurrentProcess(), tramp, sizeof(code));
+			*origTrampoline = tramp;
+		}
+		return true;
+	}
+
+	if (memcmp(mid, midExpect, midLen) != 0)
+		return false;
+
+	uint8_t *tramp = nullptr;
+	if (origTrampoline) {
+		constexpr size_t kTrampBytes = 32;
+		tramp = reinterpret_cast<uint8_t *>(
+			VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		if (!tramp)
+			return false;
+		uint8_t code[kTrampBytes];
+		memset(code, 0x90, sizeof(code));
+		for (size_t i = 0; i < prefixLen; ++i)
+			code[i] = prefix[i];
+		for (size_t i = 0; i < midLen; ++i)
+			code[prefixLen + i] = midExpect[i];
+		const size_t total = prefixLen + midLen;
+		code[total] = 0xE9u;
+		const int32_t backRel = Rel32(reinterpret_cast<uintptr_t>(tramp + total), midAddr + midLen);
+		memcpy(code + total + 1u, &backRel, 4);
+		memcpy(tramp, code, sizeof(code));
+		FlushInstructionCache(GetCurrentProcess(), tramp, sizeof(code));
+		*origTrampoline = tramp;
+	}
+
+	uint8_t patch[16];
+	memset(patch, 0x90, midLen);
+	patch[0] = 0xE9u;
+	const int32_t rel = Rel32(midAddr, reinterpret_cast<uintptr_t>(hook));
+	memcpy(patch + 1, &rel, 4);
+	if (!PatchBytes(midAddr, midExpect, patch, midLen)) {
+		if (tramp) VirtualFree(tramp, 0, MEM_RELEASE);
+		if (origTrampoline) *origTrampoline = nullptr;
+		return false;
+	}
+	return true;
+}
+
 bool PatchExportJump5(HMODULE mod, const char *exportName, void *hook, void **origTrampoline)
 {
 	return PatchInlineJump5(ResolveExportRaw(mod, exportName), hook, origTrampoline);
@@ -740,12 +954,74 @@ ModelInfoTable ProbeModelInfoTable()
 	return t;
 }
 
+LPCSTR FormatModloaderSdkMappingName(LPCSTR lpName, DWORD pid, char out[32]) noexcept
+{
+	if (!lpName || !out) return lpName;
+	if (strcmp(lpName, "GTA_PLUGIN_SDK") != 0) return lpName;
+	_snprintf_s(out, 32, _TRUNCATE, "MLSDK_%08lX", static_cast<unsigned long>(pid));
+	return out;
+}
+
+namespace {
+
+using OpenFileMappingAFn   = HANDLE(WINAPI *)(DWORD, BOOL, LPCSTR);
+using CreateFileMappingAFn = HANDLE(WINAPI *)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+OpenFileMappingAFn   g_origOpenFileMappingA   = nullptr;
+CreateFileMappingAFn g_origCreateFileMappingA = nullptr;
+
+LPCSTR MaybeRewriteModloaderMappingName(LPCSTR lpName, char out[32]) noexcept
+{
+	if (!lpName || lpName[0] != 'G') return lpName;
+	if (strcmp(lpName, "GTA_PLUGIN_SDK") != 0) return lpName;
+	if (GetModuleHandleA("ModLoaderMultiprocess.asi") != nullptr) return lpName;
+	return FormatModloaderSdkMappingName(lpName, GetCurrentProcessId(), out);
+}
+
+HANDLE WINAPI hkOpenFileMappingA(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCSTR lpName)
+{
+	char renamed[32]{};
+	LPCSTR useName = MaybeRewriteModloaderMappingName(lpName, renamed);
+	return g_origOpenFileMappingA ? g_origOpenFileMappingA(dwDesiredAccess, bInheritHandle, useName) : nullptr;
+}
+
+HANDLE WINAPI hkCreateFileMappingA(HANDLE hFile, LPSECURITY_ATTRIBUTES lpAttributes, DWORD flProtect,
+                                   DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, LPCSTR lpName)
+{
+	char renamed[32]{};
+	LPCSTR useName = MaybeRewriteModloaderMappingName(lpName, renamed);
+	return g_origCreateFileMappingA
+		? g_origCreateFileMappingA(hFile, lpAttributes, flProtect, dwMaximumSizeHigh, dwMaximumSizeLow, useName)
+		: nullptr;
+}
+
+} // namespace
+
 void InstallModloaderExceptionGuard()
 {
 	AddVectoredExceptionHandler(1, ModloaderExcGuardVeh);
 	if (HMODULE kb = GetModuleHandleA("kernelbase.dll")) {
 		PatchExportJump5(kb, "RaiseException", reinterpret_cast<void *>(&hkRaiseException),
 		                 reinterpret_cast<void **>(&g_origRaiseException));
+	}
+	// ModLoader's ControllerBlockManager stores a raw 32-bit process-private heap pointer inside the
+	// global "GTA_PLUGIN_SDK" file mapping. Isolate it per PID so relaunches / multi-window sessions
+	// never crash at modloader.asi+0xA34E / +0xAACE reading another process's heap address.
+	// Note: CreateFileMappingA / OpenFileMappingA are implemented in kernel32.dll (forwarding to W in kernelbase).
+	HMODULE k32 = GetModuleHandleA("kernel32.dll");
+	HMODULE kb  = GetModuleHandleA("kernelbase.dll");
+	if (!g_origOpenFileMappingA) {
+		if (!k32 || !PatchExportJump5(k32, "OpenFileMappingA", reinterpret_cast<void *>(&hkOpenFileMappingA),
+		                              reinterpret_cast<void **>(&g_origOpenFileMappingA))) {
+			if (kb) PatchExportJump5(kb, "OpenFileMappingA", reinterpret_cast<void *>(&hkOpenFileMappingA),
+			                         reinterpret_cast<void **>(&g_origOpenFileMappingA));
+		}
+	}
+	if (!g_origCreateFileMappingA) {
+		if (!k32 || !PatchExportJump5(k32, "CreateFileMappingA", reinterpret_cast<void *>(&hkCreateFileMappingA),
+		                              reinterpret_cast<void **>(&g_origCreateFileMappingA))) {
+			if (kb) PatchExportJump5(kb, "CreateFileMappingA", reinterpret_cast<void *>(&hkCreateFileMappingA),
+			                         reinterpret_cast<void **>(&g_origCreateFileMappingA));
+		}
 	}
 }
 
@@ -803,6 +1079,58 @@ void ShutdownRxPipelineInitGuard()
 	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kRxPipelineCreate), &cur, 1) && cur == 0xE9u)
 		PatchBytes(gta::kRxPipelineCreate, nullptr, kRxPipePrologue, 5);
 	g_rxPipeGuardOn = false;
+}
+
+bool InstallRwDynVbNullGuardAt(uintptr_t site)
+{
+	// Vanilla RwD3D9DynamicVertexBufferCreate (0x007F5A36):
+	//   8B 46 08  mov eax, [esi+8]
+	//   50        push eax
+	//   8B 08     mov ecx, [eax]   <-- NULL deref when TDR/OOM left node->vb == NULL
+	//   FF 51 08  call [ecx+8]
+	static constexpr uint8_t kExpect[9] = { 0x8Bu, 0x46u, 0x08u, 0x50u, 0x8Bu, 0x08u, 0xFFu, 0x51u, 0x08u };
+	uint8_t cur[9]{};
+	if (!site || !SafeReadBytes(reinterpret_cast<const void *>(site), cur, sizeof(cur)))
+		return false;
+	if (memcmp(cur, kExpect, sizeof(kExpect)) != 0)
+		return false;
+
+	constexpr size_t kTrampBytes = 32;
+	auto *tramp = reinterpret_cast<uint8_t *>(
+		VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+	if (!tramp) return false;
+	memset(tramp, 0x90, kTrampBytes);
+	// mov eax,[esi+8]; test eax,eax; je +6; push eax; mov ecx,[eax]; call [ecx+8]; jmp site+9
+	static constexpr uint8_t kStub[13] = {
+		0x8Bu, 0x46u, 0x08u, // mov eax, [esi+8]
+		0x85u, 0xC0u,        // test eax, eax
+		0x74u, 0x06u,        // je skip_release
+		0x50u,               // push eax
+		0x8Bu, 0x08u,        // mov ecx, [eax]
+		0xFFu, 0x51u, 0x08u  // call [ecx+8]
+	};
+	memcpy(tramp, kStub, sizeof(kStub));
+	tramp[sizeof(kStub)] = 0xE9u;
+	const int32_t backRel = Rel32(reinterpret_cast<uintptr_t>(tramp + sizeof(kStub)), site + sizeof(kExpect));
+	memcpy(tramp + sizeof(kStub) + 1u, &backRel, 4);
+	FlushInstructionCache(GetCurrentProcess(), tramp, kTrampBytes);
+
+	uint8_t patch[9] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u, 0x90u };
+	const int32_t rel = Rel32(site, reinterpret_cast<uintptr_t>(tramp));
+	memcpy(patch + 1, &rel, 4);
+	if (!PatchBytes(site, kExpect, patch, sizeof(patch))) {
+		VirtualFree(tramp, 0, MEM_RELEASE);
+		return false;
+	}
+	return true;
+}
+
+void InstallRwDynVbNullGuard()
+{
+	static std::atomic<bool> s_done{ false };
+	if (!IsGta10US() || s_done.exchange(true, std::memory_order_acq_rel)) return;
+	if (InstallRwDynVbNullGuardAt(gta::kRwD3D9DynVbReleaseSite))
+		LogInfo("RwDynVbNullGuard: armed at 0x%08X", static_cast<unsigned>(gta::kRwD3D9DynVbReleaseSite));
 }
 
 namespace {

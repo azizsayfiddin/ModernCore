@@ -1044,7 +1044,8 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 		m_fseOverlayActive.store(false, std::memory_order_release);
 		m_crossAdapterTearingBroken = false;
 	}
-	const bool wantRaw = !forceExit && cfgFse && focused && !userWin;
+	const bool wantRaw = !forceExit && cfgFse && focused && !userWin &&
+	                     !m_fseDisabledAfterTdr.load(std::memory_order_acquire);
 	const bool curFs0  = m_isExclusiveFs.load(std::memory_order_acquire);
 	const bool due     = m_fseSyncDue.load(std::memory_order_acquire);
 	const uint64_t nowMs = GetTickCount64();
@@ -1107,7 +1108,7 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			const uint32_t curSt = static_cast<uint32_t>(wiPre.dwStyle);
 			const uint32_t fixSt = SanitizeBorderlessWindowStyle(curSt, false, false);
 			if (fixSt != curSt) {
-				SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+				SetWindowLongW(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
 				HMONITOR hMonPre = MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST);
 				MONITORINFO miPre{ sizeof(miPre) };
 				if (hMonPre && GetMonitorInfoA(hMonPre, &miPre)) {
@@ -1295,13 +1296,13 @@ void D3D11Presenter::SyncExclusiveFullscreenMain(bool forceCheck, bool forceExit
 			if (!userWin) {
 				const uint32_t fixSt = SanitizeBorderlessWindowStyle(static_cast<uint32_t>(curSt), false, false);
 				if (fixSt != curSt) {
-					SetWindowLongA(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
+					SetWindowLongW(m_hwnd, GWL_STYLE, static_cast<LONG>(fixSt));
 					curSt = fixSt;
 				}
 			}
 			const LONG exSt = static_cast<LONG>(wiEx.dwExStyle);
 			if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
-				SetWindowLongA(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+				SetWindowLongW(m_hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 			if ((exSt & WS_EX_TOPMOST) != 0)
 				SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 			if (!focused && (curSt & WS_CAPTION) == 0u)

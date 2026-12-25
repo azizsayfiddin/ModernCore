@@ -536,20 +536,22 @@ void __cdecl HkScanSectorList(int sx, int sy)
 		}
 	};
 
+	const uintptr_t maxUserAddr = IsProcessLAA() ? 0xFFFF0000u : 0x7FFF0000u;
+	auto validNodePtr = [maxUserAddr](const void *p) -> bool {
+		const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+		return a >= 0x10000u && a < maxUserAddr && (a & 3u) == 0u;
+	};
 	for (int li = 0; li < 5; ++li) {
 		PtrNode *const *listPtr = scanLists[li];
 		if (!listPtr) continue;
 		PtrNode *node = *listPtr;
-		while (node) {
+		while (validNodePtr(node)) {
 			PtrNode *next = node->next;
-			if (next) {
+			if (validNodePtr(next))
 				_mm_prefetch(reinterpret_cast<const char *>(next), _MM_HINT_T0);
-				if (next->item)
-					_mm_prefetch(reinterpret_cast<const char *>(next->item), _MM_HINT_T0);
-			}
 			uint8_t *ent = node->item;
 			node = next;
-			if (!ent) continue;
+			if (!validNodePtr(ent)) continue;
 
 			if (*reinterpret_cast<const uint16_t *>(ent + 0x2C) == scanCode)
 				continue;

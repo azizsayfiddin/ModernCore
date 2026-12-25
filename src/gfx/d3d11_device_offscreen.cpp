@@ -277,8 +277,8 @@ void ProxyD3D11Device9::PlaceUserWindow()
 		wx = mi.rcMonitor.left;
 		wy = mi.rcMonitor.top;
 	}
-	SetWindowLongA(m_hwnd, GWL_STYLE, style);
-	SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+	SetWindowLongW(m_hwnd, GWL_STYLE, style);
+	SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 	SetWindowPos(m_hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 	m_userWindowPlaced = true;
 	ClipCursor(nullptr);
@@ -391,8 +391,8 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 		style &= ~(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_SYSMENU);
 		style |= WS_POPUP | WS_MINIMIZEBOX | WS_VISIBLE;
 		exStyle = (exStyle & ~(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)) | WS_EX_APPWINDOW;
-		SetWindowLongA(m_hwnd, GWL_STYLE, style);
-		SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+		SetWindowLongW(m_hwnd, GWL_STYLE, style);
+		SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 		if (!IsIconic(m_hwnd)) {
 			SetWindowPos(m_hwnd, HWND_NOTOPMOST, monRc.left, monRc.top,
 			             static_cast<int>(monW), static_cast<int>(monH),
@@ -421,8 +421,8 @@ void ProxyD3D11Device9::ApplyWindowModeForPP(const D3DPRESENT_PARAMETERS &pp)
 				wx = monRc.left;
 				wy = monRc.top;
 			}
-			SetWindowLongA(m_hwnd, GWL_STYLE, winStyle);
-			SetWindowLongA(m_hwnd, GWL_EXSTYLE, exStyle);
+			SetWindowLongW(m_hwnd, GWL_STYLE, winStyle);
+			SetWindowLongW(m_hwnd, GWL_EXSTYLE, exStyle);
 			SetWindowPos(m_hwnd, HWND_NOTOPMOST, wx, wy, ww, wh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 		}
 	}
@@ -438,7 +438,7 @@ void ProxyD3D11Device9::EnsureTaskbarTab(HWND hwnd, const char *reason, bool log
 	const LONG st = static_cast<LONG>(info.dwStyle);
 	const LONG exSt = static_cast<LONG>(info.dwExStyle);
 	if ((exSt & WS_EX_APPWINDOW) == 0 || (exSt & WS_EX_TOOLWINDOW) != 0)
-		SetWindowLongA(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+		SetWindowLongW(hwnd, GWL_EXSTYLE, (exSt & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
 	// Run ITaskbarList::AddTab on a tiny 1-shot STA worker so we NEVER initialize/change COM apartment
 	// or pump re-entrant STA messages inside GTA's main thread / WndProc (protects CEF & Radmir).
 	static std::atomic<bool> s_tabBusy{ false };

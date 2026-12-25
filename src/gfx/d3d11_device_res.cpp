@@ -264,7 +264,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 	*pp = nullptr;
 	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) return D3DERR_DEVICELOST;
+	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	if (len == 0) len = 64u;
 	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
@@ -276,10 +276,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateVertexBuffer(UINT len, DWORD 
 
 	auto &loss = m_presenter.TextureLoss();
 	ID3D11Buffer *buf = nullptr;
-	if (!m_presenter.IsDeviceRemoved()) {
+	if (dev && !m_presenter.IsDeviceRemoved()) {
 		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
 		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr))
+			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
 				return D3DERR_OUTOFVIDEOMEMORY;
 			buf = nullptr;
 		}
@@ -303,7 +303,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 	*pp = nullptr;
 	if (pShared && !*pShared) return D3DERR_INVALIDCALL;
 	ID3D11Device *dev = m_presenter.Device();
-	if (!dev) return D3DERR_DEVICELOST;
+	if (!dev && !m_presenter.IsDeviceRemoved()) return D3DERR_DEVICELOST;
 
 	if (len == 0) len = 64u;
 	const bool isDyn = (usage & D3DUSAGE_DYNAMIC) != 0;
@@ -315,10 +315,10 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateIndexBuffer(UINT len, DWORD u
 
 	auto &loss = m_presenter.TextureLoss();
 	ID3D11Buffer *buf = nullptr;
-	if (!m_presenter.IsDeviceRemoved()) {
+	if (dev && !m_presenter.IsDeviceRemoved()) {
 		const HRESULT hr = dev->CreateBuffer(&bd, nullptr, &buf);
 		if (FAILED(hr) || !buf) {
-			if (!loss.Observe(dev, hr))
+			if (!loss.Observe(dev, hr) && hr != E_OUTOFMEMORY)
 				return D3DERR_OUTOFVIDEOMEMORY;
 			buf = nullptr;
 		}

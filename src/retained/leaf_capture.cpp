@@ -175,10 +175,13 @@ void __cdecl CaptureAddLight(uint8_t type, rw::RwV3d pos, rw::RwV3d dir, float r
 
 void InstallLightObserver()
 {
-	// First instruction of GTA:SA 1.0 US AddLight loads TheCamera.m_matrix.
-	static constexpr uint8_t expect[] = {0x8B, 0x0D, 0x3C, 0xF0, 0xB6, 0x00};
-	if (!LightBindings().count || !PatchTrampoline(gta::kPointLightAdd, sizeof(expect), expect,
-	                                              reinterpret_cast<void *>(&CaptureAddLight), reinterpret_cast<void **>(&g_addLight)))
+	// Keep 0x007000E0..E5 (mov ecx, [0x00B6F03C]) intact: SAMP mods (GameFixer/Optimiser/crashes.asi)
+	// toggle byte 0x007000E0 between 0xC3 (ret) and 0x8B post-spawn, which would corrupt an E9 at +0.
+	static constexpr uint8_t kPrefix[] = {0x8B, 0x0D, 0x3C, 0xF0, 0xB6, 0x00};
+	static constexpr uint8_t kMid[]    = {0x83, 0xEC, 0x10, 0x85, 0xC9}; // sub esp, 0x10; test ecx, ecx
+	if (!LightBindings().count ||
+	    !PatchOffsetTrampoline(gta::kPointLightAdd, kPrefix, sizeof(kPrefix), kMid, sizeof(kMid),
+	                           reinterpret_cast<void *>(&CaptureAddLight), reinterpret_cast<void **>(&g_addLight)))
 		LogWarn("WorldLights: overflow capture unavailable, using native light list");
 	else
 		LogInfo("WorldLights: overflow capture active (world budget %u)", gfx::kWorldLightCount);

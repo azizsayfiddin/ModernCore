@@ -476,6 +476,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		            mc::g_cfg.simHz, mc::g_cfg.pedTickHz, mc::g_cfg.maxFps);
 		mc::InstallModloaderExceptionGuard();
 		mc::InstallRxPipelineInitGuard();
+		mc::InstallRwDynVbNullGuard();
 		mc::InstallPassiveCrashObserver();
 		mc::RecordLifecycle(mc::LifecycleEvent::Boot);
 		mc::SentinelBootBegin();

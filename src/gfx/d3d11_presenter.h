@@ -70,6 +70,7 @@ public:
 	bool          IsDeviceRemoved() const { return m_deviceRemoved.load(std::memory_order_acquire) || FAILED(m_textureLoss.Reason()); }
 	HRESULT       EvaluateCooperativeLevel();
 	bool          CanRecoverFromDeviceLoss();
+	void          TouchRenderHeartbeat() { m_heartbeatMs.store(GetTickCount64(), std::memory_order_release); }
 	bool          RecreateDeviceAfterLoss(UINT width, UINT height,
 	                                      void (*beforeInit)(void *) = nullptr, void *beforeInitUser = nullptr);
 	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
@@ -394,6 +395,7 @@ private:
 	bool                      m_cachedFocused    = false;
 	UINT                      m_swapChainFlags   = 0u;
 	std::atomic<bool>         m_isExclusiveFs{false};
+	std::atomic<bool>         m_fseDisabledAfterTdr{false}; // Session latch after FSE-associated TDR (#358504).
 	std::atomic<bool>         m_userWindowed{false};
 	std::atomic<bool>         m_fseSyncDue{false};
 	std::atomic<bool>         m_fseExternalDrop{false};

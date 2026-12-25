@@ -35,9 +35,13 @@ inline void SetPatchProtRestoreCallback(PatchProtRestoreCallbackFn fn)
 	g_patchProtRestoreCb.store(fn, std::memory_order_release);
 }
 bool PatchIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **orig);
+bool PatchDelayIat(HMODULE mod, const char *dll, const char *fn, void *hook, void **orig);
+bool InstallAmazingDxgiWindowLongGuard();
 bool PatchInlineJump5(void *target, void *hook, void **origTrampoline);
 bool PatchBottomInlineJump(void *target, void *hook, void **origTrampoline);
 bool PatchTrampoline(uintptr_t addr, size_t copyLen, const uint8_t *expect, void *hook, void **origTrampoline);
+bool PatchOffsetTrampoline(uintptr_t fnAddr, const uint8_t *prefix, size_t prefixLen,
+                           const uint8_t *midExpect, size_t midLen, void *hook, void **origTrampoline);
 bool PatchExportJump5(HMODULE mod, const char *exportName, void *hook, void **origTrampoline);
 void *ResolveExportRaw(HMODULE mod, const char *exportName);
 bool GetModuleImageRange(HMODULE mod, uintptr_t &startOut, uintptr_t &endOut);
@@ -49,12 +53,18 @@ bool IsSystemModulePath(HMODULE mod);
 HMODULE FindLoadedSystemModule(const wchar_t *dllName);
 ModelInfoTable ProbeModelInfoTable();
 
-// Prevents modloader.asi VEH from misclassifying D3D11/DXGI worker SetThreadName (0x406D1388) as fatal.
+// Prevents modloader.asi VEH from misclassifying D3D11/DXGI worker SetThreadName (0x406D1388) as fatal,
+// and isolates ModLoader's non-PID "GTA_PLUGIN_SDK" file mapping per process (#modloader+0xA34E).
 void InstallModloaderExceptionGuard();
+LPCSTR FormatModloaderSdkMappingName(LPCSTR lpName, DWORD pid, char out[32]) noexcept;
 
 // Guards RxPipelineCreate (0x008057B0) against early third-party thread calls before RwEngineInit.
 void InstallRxPipelineInitGuard();
 void ShutdownRxPipelineInitGuard();
+
+// Guards RwD3D9DynamicVertexBufferCreate (0x007F5A36) against NULL node->vb->Release() after TDR/OOM.
+bool InstallRwDynVbNullGuardAt(uintptr_t site);
+void InstallRwDynVbNullGuard();
 
 // Cleanly skips superseded standalone plugins (ModernFpsBoost, ModernDisplay, ModernTick) already built into ModernCore.
 void InstallSupersededPluginGuard();
