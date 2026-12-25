@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "log.h"
 #include "config.h"
+#include "crash_record.h"
 #include "issue_reporter.h"
 #include "patch.h"
 #include "stall_progress.h"
@@ -216,8 +217,19 @@ void WriteLifecycleRing(CrashFiles hf)
 
 thread_local uint32_t g_sehProbeDepth = 0u;
 std::atomic<bool>     g_processShuttingDown{ false };
+std::atomic<bool>     g_crashObserved{ false }; // Disarms HangWatchdog once an unhandled crash fires.
 using RtlDllShutdownFn = BOOLEAN(NTAPI *)();
 RtlDllShutdownFn      g_fnRtlDllShutdown = nullptr;
+
+bool QueryAmazingAzmpQuitFlag() noexcept
+{
+	HMODULE azmp = GetModuleHandleA("azmp.dll");
+	if (!azmp) return false;
+	uint32_t quitFlag = 0u;
+	// Amazing Online azmp.dll (SA-MP 0.3.7-R3-1): /q sets [azmp+0x26E878]=1 before ~CNetGame().
+	return SafeReadBytes(reinterpret_cast<const uint8_t *>(azmp) + 0x26E878u, &quitFlag, sizeof(quitFlag)) &&
+	       quitFlag != 0u;
+}
 
 bool IsProcessShuttingDown() noexcept
 {
@@ -246,6 +258,23 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	                        code == EXCEPTION_STACK_OVERFLOW;
 	if (!reportable && !StartupDiagnosticsEnabled())
 		return;
+
+	if (reportable) {
+		g_crashObserved.store(true, std::memory_order_release);
+		const CONTEXT &chkCtx = *ep->ContextRecord;
+		const uint32_t chkFault = exception.NumberParameters >= 2u &&
+			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+			? static_cast<uint32_t>(exception.ExceptionInformation[1]) : 0u;
+		char chkLoc[320]{};
+		AppendModForAddr(chkLoc, sizeof(chkLoc), chkCtx.Eip);
+		uint8_t op3[3]{};
+		const bool hasOp3 = SafeReadBytes(reinterpret_cast<const void *>(chkCtx.Eip), op3, sizeof(op3));
+		if (IsKnownAmazingExitCrash(static_cast<uint32_t>(code), chkFault,
+		                            static_cast<uint32_t>(chkCtx.Eax), static_cast<uint32_t>(chkCtx.Ecx),
+		                            static_cast<uint32_t>(chkCtx.Edx), chkLoc, hasOp3 ? op3 : nullptr,
+		                            QueryAmazingAzmpQuitFlag()))
+			return;
+	}
 
 	struct CrashBuffer {
 		std::atomic<bool> written{false};
@@ -358,7 +387,8 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 
 	for (;;) {
 		const DWORD wr = WaitForSingleObject(ctx->stopEv, 2000);
-		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED)
+		if (wr == WAIT_OBJECT_0 || wr == WAIT_FAILED ||
+		    g_crashObserved.load(std::memory_order_acquire) || IsProcessShuttingDown())
 			break;
 
 		const uint64_t beat = g_stallProgress.SimBeatMs();
@@ -366,8 +396,18 @@ DWORD WINAPI HangWatchdogProc(LPVOID param)
 		const bool minimized = ctx->hwnd && IsIconic(ctx->hwnd) != FALSE;
 		const bool foreground = ctx->hwnd && GetForegroundWindow() == ctx->hwnd;
 		const auto progress = g_stallProgress.Sample(static_cast<uint32_t>(now));
-		const uint64_t stallMs = window.Observe(now, beat, minimized, progress.started, foreground);
+		// Keep the 25s boot grace active through initial loading screens (frameLo31 < 10).
+		const bool activePlay = progress.started && progress.acceptedFrame >= 10u;
+		const uint64_t stallMs = window.Observe(now, beat, minimized, activePlay, foreground);
 		if (!stallMs) continue;
+		if (g_crashObserved.load(std::memory_order_acquire) || IsProcessShuttingDown())
+			break;
+		// Unminimized Alt-Tab in Borderless/Windowed lets WinMain sleep while still pumping messages.
+		if (!foreground && ctx->hwnd && IsWindow(ctx->hwnd)) {
+			DWORD_PTR probeRes = 0;
+			if (SendMessageTimeoutW(ctx->hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250u, &probeRes) != 0)
+				continue;
+		}
 
 		CONTEXT simCtx{};
 		CONTEXT renCtx{};
@@ -452,6 +492,7 @@ void AppendModForAddr(char *buf, size_t cap, uintptr_t addr)
 void LogInit()
 {
 	g_startMs = GetTickCount();
+	g_crashObserved.store(false, std::memory_order_relaxed);
 	g_startupDiagnostics.store(false, std::memory_order_relaxed);
 	if (!g_cfg.logEnabled)
 		return;

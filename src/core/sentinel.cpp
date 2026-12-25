@@ -2,6 +2,7 @@
 #include "sentinel.h"
 #include "../gfx/device_loss_policy.h"
 #include "config.h"
+#include "crash_record.h"
 #include "issue_reporter.h"
 #include "log.h"
 #include "patch.h"
@@ -26,6 +27,8 @@ uint32_t                  g_consecutiveFails = 0;
 uint32_t                  g_healthyFrames    = 0;
 bool                      g_bootArmed        = false;
 bool                      g_bootCleared      = false;
+bool                      g_secondaryInst    = false;
+HANDLE                    g_stateDirMutex    = nullptr;
 DWORD                     g_lastTdrMs        = 0;
 uint32_t                  g_tdrCount         = 0;
 DWORD                     g_lastVaTrimMs     = 0;
@@ -68,8 +71,29 @@ bool FileExistsInExeDir(const char *name)
 	return GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES;
 }
 
+bool PendingCrashIsThirdParty(char *outTitle, size_t outCap)
+{
+	if (outTitle && outCap) outTitle[0] = '\0';
+	HANDLE hf = CreateFileA(PendingCrashPath(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+	                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (hf == INVALID_HANDLE_VALUE) return false;
+	char line[256]{};
+	DWORD rd = 0;
+	const BOOL ok = ReadFile(hf, line, sizeof(line) - 1u, &rd, nullptr);
+	CloseHandle(hf);
+	if (!ok || rd == 0) return false;
+	line[rd] = '\0';
+	const std::string_view sv(line, rd);
+	const std::string_view first = sv.substr(0, sv.find_first_of("\r\n"));
+	if (!IsThirdPartyCrashTitle(first)) return false;
+	if (outTitle && outCap)
+		_snprintf_s(outTitle, outCap, _TRUNCATE, "%.*s", static_cast<int>(first.size()), first.data());
+	return true;
+}
+
 void WriteStateFile(bool bootInProgress)
 {
+	if (g_secondaryInst) return;
 	// L5 is a dynamic runtime promotion (3D text GPU); persist base level capped at L4 so demotion math stays consistent.
 	const uint32_t curLvl  = g_level.load(std::memory_order_relaxed);
 	const uint32_t saveLvl = (curLvl > static_cast<uint32_t>(DegradeLevel::kL4UniversalUltra))
@@ -135,8 +159,28 @@ void SentinelBootBegin()
 	int prevLvl   = static_cast<int>(target);
 	const char *prevPhase = "unknown";
 	g_bootReason[0] = '\0';
+	// Guard StatePath() across concurrent multi-instance launches from the same game folder (#362473).
+	if (g_stateDirMutex) {
+		CloseHandle(g_stateDirMutex);
+		g_stateDirMutex = nullptr;
+	}
+	g_secondaryInst = false;
+	uint32_t dirHash = 2166136261u;
+	for (const char *p = StatePath(); p && *p; ++p) {
+		dirHash ^= static_cast<uint8_t>(*p);
+		dirHash *= 16777619u;
+	}
+	char dirMtxName[64]{};
+	_snprintf_s(dirMtxName, sizeof(dirMtxName), _TRUNCATE, "Local\\ModernCore_State_%08X", dirHash);
+	g_stateDirMutex = CreateMutexA(nullptr, FALSE, dirMtxName);
+	if (g_stateDirMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+		g_secondaryInst = true;
+		CloseHandle(g_stateDirMutex);
+		g_stateDirMutex = nullptr;
+		LogInfo("Boot Sentinel: secondary concurrent instance detected -> preserving primary ModernCore.state");
+	}
 	const char *curBuild = GetCurrentBuildStamp();
-	if (GetFileAttributesA(StatePath()) != INVALID_FILE_ATTRIBUTES) {
+	if (!g_secondaryInst && GetFileAttributesA(StatePath()) != INVALID_FILE_ATTRIBUTES) {
 		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
 		char prevBuild[64] = {};
 		GetPrivateProfileStringA("State", "Build", "", prevBuild, sizeof(prevBuild), StatePath());
@@ -155,6 +199,12 @@ void SentinelBootBegin()
 				// Never copy arbitrary contents of the state file into an automatic report.
 				if (strcmp(saved, "INIT_D3D11") == 0) prevPhase = "INIT_D3D11";
 				if (strcmp(saved, "RUNNING_M4") == 0) prevPhase = "RUNNING_M4";
+				char extCrash[160]{};
+				if (PendingCrashIsThirdParty(extCrash, sizeof(extCrash))) {
+					LogInfo("Boot Sentinel: previous boot crashed in third-party module (%s) -> skipping ModernCore demotion",
+					        extCrash);
+					prevBoot = 0;
+				}
 			}
 			if (prevBoot == 0) {
 				WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
@@ -253,8 +303,10 @@ void SentinelOnHealthyFrame()
 		g_consecutiveFails = 0;
 		const uint32_t frames = g_healthyFrames;
 		_snprintf_s(g_phase, sizeof(g_phase), _TRUNCATE, "RUNNING");
-		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
-		DeleteFileA(StatePath());
+		if (!g_secondaryInst) {
+			WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
+			DeleteFileA(StatePath());
+		}
 		ReleaseSRWLockExclusive(&g_sentinelLock);
 		LogInfo("Boot Sentinel: healthy (%u frames) -> cleared boot guard", frames);
 		return;
@@ -309,8 +361,10 @@ void SentinelDisableQuiet()
 	g_level.store(static_cast<uint32_t>(DegradeLevel::kL1PassiveSafe), std::memory_order_release);
 	g_bootArmed   = false;
 	g_bootCleared = true;
-	WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
-	DeleteFileA(StatePath());
+	if (!g_secondaryInst) {
+		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
+		DeleteFileA(StatePath());
+	}
 	ReleaseSRWLockExclusive(&g_sentinelLock);
 }
 
@@ -370,9 +424,15 @@ void SentinelShutdown()
 {
 	if (g_bootArmed && !g_bootCleared) {
 		_snprintf_s(g_phase, sizeof(g_phase), _TRUNCATE, "EXIT");
-		WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
-		DeleteFileA(StatePath());
+		if (!g_secondaryInst) {
+			WritePrivateProfileStringA(nullptr, nullptr, nullptr, StatePath());
+			DeleteFileA(StatePath());
+		}
 		g_bootArmed = false;
+	}
+	if (g_stateDirMutex) {
+		CloseHandle(g_stateDirMutex);
+		g_stateDirMutex = nullptr;
 	}
 }
 

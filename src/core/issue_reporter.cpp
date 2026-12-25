@@ -217,7 +217,8 @@ const char *ClassifyReportKind(const std::string &descUtf8, bool bootDiagOnly)
 	return bootDiagOnly ? "boot_fail" : "manual";
 }
 
-std::string BuildSystemJson(const std::string &descUtf8, const char *kind = nullptr)
+std::string BuildSystemJson(const std::string &descUtf8, const char *kind = nullptr,
+                            std::string_view buildOverride = {})
 {
 	GpuMeta gm{};
 	AcquireSRWLockShared(&g_metaLock);
@@ -241,11 +242,17 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 	const std::string cpu = ReadCpuBrand();
 	const char *gameTag   = DetectGameTagLocal();
 	const char *kindTag   = (kind && kind[0]) ? kind : ClassifyReportKind(descUtf8, false);
+	char buildBuf[64]{};
+	if (!buildOverride.empty())
+		_snprintf_s(buildBuf, sizeof(buildBuf), _TRUNCATE, "%.*s", static_cast<int>(buildOverride.size()), buildOverride.data());
+	else
+		_snprintf_s(buildBuf, sizeof(buildBuf), _TRUNCATE, "%s %s", __DATE__, __TIME__);
+
 	char buf[2048];
 	_snprintf_s(
 		buf, sizeof(buf), _TRUNCATE,
 		"{\n"
-		"  \"build\": \"%s %s\",\n"
+		"  \"build\": \"%s\",\n"
 		"  \"game\": \"%s\",\n"
 		"  \"kind\": \"%s\",\n"
 		"  \"description\": \"%s\",\n"
@@ -270,7 +277,7 @@ std::string BuildSystemJson(const std::string &descUtf8, const char *kind = null
 		"  \"draws\": {\"rigid\": %u, \"skin\": %u, \"im3d\": %u, \"pass\": %u, \"worldText\": %u},\n"
 		"  \"diag\": {\"il\": %u, \"shd\": %u, \"tex\": %u, \"haz\": %u, \"rb\": %u, \"oom\": %u, \"dxgi\": %u}\n"
 		"}\n",
-		__DATE__, __TIME__,
+		JsonEscape(buildBuf).c_str(),
 		gameTag,
 		kindTag,
 		JsonEscape(descUtf8).c_str(),
@@ -812,7 +819,8 @@ DWORD WINAPI CrashReportWorkerProc(LPVOID param)
 	const auto bytes = record.trace.size();
 	const char *gameTag       = DetectGameTagLocal();
 	const char *kindTag       = ClassifyReportKind(desc, args.bootDiagOnly);
-	const std::string sysJson = BuildSystemJson(desc, kindTag);
+	const std::string_view origBuild = args.fromNextBoot ? ExtractBuildFromCrashTrace(record.trace) : std::string_view{};
+	const std::string sysJson = BuildSystemJson(desc, kindTag, origBuild);
 	const std::string mods    = CollectModulesText();
 	const auto iniData        = ReadFileTailPreferred(IniPathW(), IniPath(), 32u * 1024u);
 
