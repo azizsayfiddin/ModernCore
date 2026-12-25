@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1126,11 +1127,25 @@ void TestSuiteG_SkinnedPointLights(ID3D11Device *dev, ID3D11DeviceContext *ctx,
 void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 {
 	constexpr UINT w = 193, h = 141;
-	std::vector<float> z(w * h, 0.025f);
+	D3DMATRIX proj{};
+	const float nearZ = 0.1f, farZ = 10000.0f;
+	proj._11 = proj._22 = 1.0f;
+	proj._33 = farZ / (farZ - nearZ);
+	proj._34 = 1.0f;
+	proj._43 = -nearZ * farZ / (farZ - nearZ);
+	auto viewZToRevZ = [&](float viewZ) -> float {
+		return static_cast<float>((1.0 - static_cast<double>(proj._33)) + (-static_cast<double>(proj._43)) / static_cast<double>(viewZ));
+	};
+
+	// Scene: sky strip (y < 12), recessed vertical groove (contact shadow), and floating foreground box
+	// at z=2.5m in front of distant wall z=14m (halo test) with extreme farZ/nearZ = 100,000 (skyline NaN test).
+	std::vector<float> z(w * h, viewZToRevZ(4.0f));
 	for (UINT y = 0; y < h; ++y) {
 		for (UINT x = 0; x < w; ++x) {
-			if (y < 12) z[y * w + x] = 0;
-			else if (x < w / 2 || x > w / 2 + 8) z[y * w + x] = 0.1f / 3.75f;
+			if (y < 12) z[y * w + x] = 0.0f;
+			else if (x >= 12 && x < 42 && y >= 40 && y < 70) z[y * w + x] = viewZToRevZ(2.5f);
+			else if (x < 68 && y >= 24 && y < 90) z[y * w + x] = viewZToRevZ(14.0f);
+			else if (x < w / 2 || x > w / 2 + 8) z[y * w + x] = viewZToRevZ(3.55f);
 		}
 	}
 	D3D11_TEXTURE2D_DESC td{};
@@ -1154,27 +1169,36 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	dev->CreateDeferredContext(0, &deferred);
 	mc::gfx::HbaoPass pass{};
 	Check(pass.Init(dev) && srv && rtv && stats && deferred, "HBAO WARP resources");
-	D3DMATRIX proj{};
-	proj._11 = proj._22 = proj._33 = proj._34 = 1.0f;
-	proj._43 = -0.1f;
 	const D3DVIEWPORT9 vp{0, 0, w, h, 0.0f, 1.0f};
 	const float white[] = {1, 1, 1, 0.4f};
 	for (UINT quality = 1; quality <= 2 && srv && rtv && stats && deferred; ++quality) {
 		std::vector<Rgba8> ref, actual;
 		ctx->ClearState();
 		ctx->ClearRenderTargetView(rtv, white);
-		// The diagnostic path keeps the intermediate blur for inspection.
-		pass.Apply(ctx, rtv, nullptr, srv, vp, w, h, proj, 1, quality, 150, false, nullptr, nullptr, true);
+		pass.Apply(ctx, rtv, nullptr, srv, vp, w, h, proj, 1.0f, quality, 150.0f, false, nullptr, nullptr, true);
 		Check(ReadbackTex2D(dev, ctx, color, w, h, ref), "HBAO reference");
 		int darkest = 255;
-		for (const auto &px : ref) darkest = (std::min)(darkest, int(px.r));
-		Check(darkest < 245 && !ref.empty() && ref[0].r == 255,
-		      "HBAO q%u contact shadow and unobscured sky (min=%d sky=%d)", quality, darkest, ref.empty() ? -1 : ref[0].r);
+		bool skyPure = !ref.empty(), noZeroNaN = !ref.empty();
+		for (UINT y = 0; y < h && !ref.empty(); ++y) {
+			for (UINT x = 0; x < w; ++x) {
+				const int r = int(ref[y * w + x].r);
+				if (y < 10) skyPure = skyPure && (r == 255);
+				if (r == 0) noZeroNaN = false;
+				darkest = (std::min)(darkest, r);
+			}
+		}
+		const int maxAllowed = (quality == 1) ? 215 : 195;
+		Check(darkest < maxAllowed && skyPure && noZeroNaN,
+		      "HBAO q%u crisp contact shadow, unobscured sky, zero NaN skyline (min=%d sky=%d noZero=%d)",
+		      quality, darkest, int(skyPure), int(noZeroNaN));
+		// Floating foreground box at z=2.5m in front of z=14m wall must NOT cast a dark halo onto the wall.
+		const int haloBg = ref.empty() ? 0 : int(ref[55 * w + 48].r);
+		Check(haloBg >= 250, "HBAO q%u zero foreground silhouette halo on distant wall (bg=%d)", quality, haloBg);
 		for (int replay = 0; replay <= 1; ++replay) {
 			ctx->ClearRenderTargetView(rtv, white);
 			ctx->Begin(stats);
 			bool used = false, abort = false;
-			pass.Apply(replay ? deferred : ctx, rtv, nullptr, srv, vp, w, h, proj, 1, quality, 150,
+			pass.Apply(replay ? deferred : ctx, rtv, nullptr, srv, vp, w, h, proj, 1.0f, quality, 150.0f,
 			           replay != 0, &used, &abort);
 			if (replay) {
 				ID3D11CommandList *cl = nullptr;
@@ -1182,27 +1206,96 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 				Check(used && !abort && cl, "HBAO q%u replay recorded", quality);
 				uint32_t maps = 0;
 				pass.UpdateReplayClCbs(ctx, 1.0f, true, &maps);
-				Check(maps == 5, "HBAO q%u expected 5 distinct constant uploads, got %u", quality, maps);
+				Check(maps == 1, "HBAO q%u expected 1 shared constant upload, got %u", quality, maps);
+				// Verify unchanged projScale skips redundant upload and zoom change uploads once.
+				pass.UpdateReplayClCbs(ctx, 1.0f, false, &maps);
+				Check(maps == 1, "HBAO q%u unchanged projScale skipped upload (maps=%u)", quality, maps);
+				pass.UpdateReplayClCbs(ctx, 2.0f, false, &maps);
+				Check(maps == 2, "HBAO q%u zoom projScale updated CB (maps=%u)", quality, maps);
+				pass.UpdateReplayClCbs(ctx, 1.0f, false, &maps);
 				if (cl) { ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
 			}
 			ctx->End(stats);
 			Check(ReadbackTex2D(dev, ctx, color, w, h, actual), "HBAO output");
 			D3D11_QUERY_DATA_PIPELINE_STATISTICS result{};
 			const HRESULT resultHr = ctx->GetData(stats, &result, sizeof(result), 0);
-			Check(resultHr == S_OK &&
-			      result.IAPrimitives == (quality == 1 ? 7u : 6u),
-			      "HBAO q%u replay=%d redundant passes, got %llu", quality, replay, result.IAPrimitives);
+			Check(resultHr == S_OK && result.IAPrimitives == 1u && result.CSInvocations > 0u,
+			      "HBAO q%u replay=%d single composite draw + compute dispatches (prims=%llu cs=%llu)",
+			      quality, replay, result.IAPrimitives, result.CSInvocations);
 			bool ok = !actual.empty() && actual.size() == ref.size();
 			for (size_t i = 0; ok && i < actual.size(); ++i)
 				ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
 			Check(ok, "HBAO q%u replay=%d RGB within one UNORM step and alpha intact", quality, replay);
 		}
 	}
+
+	// Flat tilted plane neutrality (0% false self-occlusion / road acne) + fog fade + NaN projection safety.
+	std::vector<float> zFlat(w * h, 0.0f);
+	for (UINT y = 0; y < h; ++y) {
+		const float ndcY = 1.0f - 2.0f * (float(y) + 0.5f) / float(h);
+		const float zPlane = (ndcY < -0.05f) ? (std::min)(1.8f / (-ndcY), 120.0f) : 0.0f;
+		for (UINT x = 0; x < w; ++x)
+			zFlat[y * w + x] = (zPlane > 0.0f) ? viewZToRevZ(zPlane) : 0.0f;
+	}
+	td.Format = DXGI_FORMAT_R32_FLOAT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA initFlat{zFlat.data(), w * sizeof(float), 0};
+	ID3D11Texture2D *flatDepth = nullptr; ID3D11ShaderResourceView *flatSrv = nullptr;
+	dev->CreateTexture2D(&td, &initFlat, &flatDepth);
+	if (flatDepth) dev->CreateShaderResourceView(flatDepth, nullptr, &flatSrv);
+	if (flatSrv && rtv) {
+		std::vector<Rgba8> flatOut;
+		ctx->ClearRenderTargetView(rtv, white);
+		pass.Apply(ctx, rtv, nullptr, flatSrv, vp, w, h, proj, 1.0f, 2, 150.0f);
+		Check(ReadbackTex2D(dev, ctx, color, w, h, flatOut), "HBAO flat tilted road readback");
+		int flatMin = 255;
+		for (const auto &px : flatOut) flatMin = (std::min)(flatMin, int(px.r));
+		Check(flatMin >= 254, "HBAO flat tilted road zero self-occlusion (min=%d)", flatMin);
+	}
+	if (flatSrv) flatSrv->Release();
+	if (flatDepth) flatDepth->Release();
+
+	// Fog attenuation: geometry at z=30m with fogEnd=25m must fade out completely (ao == 255).
+	std::vector<float> zFog(w * h, viewZToRevZ(30.0f));
+	for (UINT y = 0; y < h; ++y)
+		for (UINT x = 0; x < w; ++x)
+			if (x < w / 2 || x > w / 2 + 8) zFog[y * w + x] = viewZToRevZ(29.3f);
+	D3D11_SUBRESOURCE_DATA initFog{zFog.data(), w * sizeof(float), 0};
+	ID3D11Texture2D *fogDepth = nullptr; ID3D11ShaderResourceView *fogSrv = nullptr;
+	dev->CreateTexture2D(&td, &initFog, &fogDepth);
+	if (fogDepth) dev->CreateShaderResourceView(fogDepth, nullptr, &fogSrv);
+	if (fogSrv && rtv) {
+		std::vector<Rgba8> fogOut;
+		ctx->ClearRenderTargetView(rtv, white);
+		pass.Apply(ctx, rtv, nullptr, fogSrv, vp, w, h, proj, 1.0f, 2, 25.0f);
+		Check(ReadbackTex2D(dev, ctx, color, w, h, fogOut), "HBAO fog fade readback");
+		int fogMin = 255;
+		for (const auto &px : fogOut) fogMin = (std::min)(fogMin, int(px.r));
+		Check(fogMin == 255, "HBAO fog attenuation fades distant AO to 255 (min=%d)", fogMin);
+	}
+	if (fogSrv) fogSrv->Release();
+	if (fogDepth) fogDepth->Release();
+
+	// Invalid / NaN projection matrix must skip cleanly without poisoning color or aborting CL.
+	if (srv && rtv) {
+		D3DMATRIX badProj = proj;
+		badProj._11 = std::numeric_limits<float>::quiet_NaN();
+		bool badUsed = false, badAbort = false;
+		ctx->ClearRenderTargetView(rtv, white);
+		pass.Apply(ctx, rtv, nullptr, srv, vp, w, h, badProj, 1.0f, 2, 150.0f, false, &badUsed, &badAbort);
+		std::vector<Rgba8> badOut;
+		Check(ReadbackTex2D(dev, ctx, color, w, h, badOut), "HBAO NaN proj readback");
+		Check(!badAbort && !badOut.empty() && badOut[h / 2 * w + w / 2].r == 255,
+		      "HBAO NaN projection skipped cleanly");
+	}
+
+	// MSAA 4x test for BOTH quality 1 (Med) and quality 2 (High), verifying blend & alpha intact.
 	ctx->ClearState();
 	ID3D11Texture2D *msColor = nullptr, *msDepth = nullptr;
 	ID3D11RenderTargetView *msRtv = nullptr;
 	ID3D11DepthStencilView *msDsv = nullptr;
 	ID3D11ShaderResourceView *msSrv = nullptr;
+	td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET;
 	td.SampleDesc.Count = 4;
 	dev->CreateTexture2D(&td, nullptr, &msColor);
 	if (msColor) dev->CreateRenderTargetView(msColor, nullptr, &msRtv);
@@ -1221,19 +1314,21 @@ void TestSuiteH_AmbientOcclusion(ID3D11Device *dev, ID3D11DeviceContext *ctx)
 	}
 	Check(msRtv && msDsv && msSrv, "HBAO MSAA4x resources");
 	if (msRtv && msDsv && msSrv && color) {
-		ctx->ClearDepthStencilView(msDsv, D3D11_CLEAR_DEPTH, 0.025f, 0);
-		std::vector<Rgba8> ref, actual;
-		for (int i = 0; i < 2; ++i) {
-			ctx->ClearRenderTargetView(msRtv, white);
-			pass.Apply(ctx, msRtv, msDsv, msSrv, vp, w, h, proj, 1, 2, 150, false, nullptr, nullptr, i == 0);
-			ctx->OMSetRenderTargets(0, nullptr, nullptr);
-			ctx->ResolveSubresource(color, 0, msColor, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
-			Check(ReadbackTex2D(dev, ctx, color, w, h, i ? actual : ref), "HBAO MSAA readback");
+		ctx->ClearDepthStencilView(msDsv, D3D11_CLEAR_DEPTH, viewZToRevZ(4.0f), 0);
+		for (UINT q = 1; q <= 2; ++q) {
+			std::vector<Rgba8> ref, actual;
+			for (int i = 0; i < 2; ++i) {
+				ctx->ClearRenderTargetView(msRtv, white);
+				pass.Apply(ctx, msRtv, msDsv, msSrv, vp, w, h, proj, 1.0f, q, 150.0f, false, nullptr, nullptr, i == 0);
+				ctx->OMSetRenderTargets(0, nullptr, nullptr);
+				ctx->ResolveSubresource(color, 0, msColor, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+				Check(ReadbackTex2D(dev, ctx, color, w, h, i ? actual : ref), "HBAO MSAA readback");
+			}
+			bool ok = !actual.empty() && actual.size() == ref.size();
+			for (size_t i = 0; ok && i < actual.size(); ++i)
+				ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
+			Check(ok, "HBAO q%u MSAA4x blend and alpha intact", q);
 		}
-		bool ok = !actual.empty() && actual.size() == ref.size();
-		for (size_t i = 0; ok && i < actual.size(); ++i)
-			ok = NearCol(actual[i], ref[i].r, ref[i].g, ref[i].b, 1) && actual[i].a == 102;
-		Check(ok, "HBAO high MSAA4x blend and alpha");
 	}
 	ctx->ClearState();
 	if (msSrv) msSrv->Release();

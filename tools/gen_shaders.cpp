@@ -69,13 +69,14 @@ int main(int argc, char **argv)
 	const std::string ret1B  = ExtractRaw(retFile,  "kRetainedHlslPart1B", "HLSL");
 	const std::string ret2   = ExtractRaw(retFile,  "kRetainedHlslPart2",  "HLSL");
 	const std::string retAll = ret1A + "\n" + ret1B + "\n" + ret2;
-	const std::string hbao   = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
-	const std::string hbaoMs = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
-	const std::string wtSrc  = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
-	const std::string ovSrc  = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
+	const std::string hbao     = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
+	const std::string hbaoPost = ExtractRaw(hbaoFile, "kHbaoPostHlsl",       "HLSL");
+	const std::string hbaoMs   = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
+	const std::string wtSrc    = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
+	const std::string ovSrc    = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
 
 	if (ffpVs.empty() || ffpPs.empty() || ret1A.empty() || ret1B.empty() || ret2.empty() ||
-	    hbao.empty() || hbaoMs.empty() || wtSrc.empty() || ovSrc.empty()) {
+	    hbao.empty() || hbaoPost.empty() || hbaoMs.empty() || wtSrc.empty() || ovSrc.empty()) {
 		fprintf(stderr, "gen_shaders: failed to extract one or more HLSL blocks\n");
 		return 1;
 	}
@@ -130,16 +131,12 @@ int main(int argc, char **argv)
 		{ "CsCullSuperBuckets",          "cs_5_0", &retAll },
 		{ "CsPackMergedRefs",            "cs_5_0", &retAll },
 		{ "CsPackStaticRefs",            "cs_5_0", &retAll },
-		{ "VsFull",                      "vs_4_0", &hbao },
-		{ "PsLinZ",                      "ps_4_0", &hbao },
-		{ "PsDownZ",                     "ps_4_0", &hbao },
-		{ "PsHbaoMed",                   "ps_4_0", &hbao },
-		{ "PsHbaoHi",                    "ps_4_0", &hbao },
-		{ "PsBlur",                      "ps_4_0", &hbao },
-		{ "PsBlurApply",                 "ps_4_0", &hbao },
-		{ "PsApply",                     "ps_4_0", &hbao },
-		{ "PsLinZMs",                    "ps_4_1", &hbaoMs },
-		{ "PsApplyMs",                   "ps_4_1", &hbaoMs },
+		{ "VsFull",                      "vs_5_0", &hbaoPost },
+		{ "CsPrefilterDepth",            "cs_5_0", &hbao },
+		{ "CsPrefilterDepthMs",          "cs_5_0", &hbaoMs },
+		{ "CsGtao",                      "cs_5_0", &hbao },
+		{ "CsDenoise",                   "cs_5_0", &hbaoPost },
+		{ "PsApply",                     "ps_5_0", &hbaoPost },
 		{ "WtVSMain",                    "vs_4_0", &wtSrc },
 		{ "WtPSOutline",                 "ps_4_0", &wtSrc },
 		{ "WtPSMain",                    "ps_4_0", &wtSrc },

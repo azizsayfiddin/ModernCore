@@ -227,14 +227,15 @@ void TestAllBuiltinShaders()
 	const std::string ret1B  = ExtractRaw(retFile,  "kRetainedHlslPart1B", "HLSL");
 	const std::string ret2   = ExtractRaw(retFile,  "kRetainedHlslPart2",  "HLSL");
 	const std::string retAll = ret1A + "\n" + ret1B + "\n" + ret2;
-	const std::string hbao   = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
-	const std::string hbaoMs = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
-	const std::string wtSrc  = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
-	const std::string ovSrc  = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
+	const std::string hbao     = ExtractRaw(hbaoFile, "kHbaoHlsl",           "HLSL");
+	const std::string hbaoPost = ExtractRaw(hbaoFile, "kHbaoPostHlsl",       "HLSL");
+	const std::string hbaoMs   = ExtractRaw(hbaoFile, "kHbaoMsHlsl",         "HLSL");
+	const std::string wtSrc    = ExtractRaw(wtFile,   "kWorldTextShaderSrc", "");
+	const std::string ovSrc    = ExtractRaw(ovFile,   "kUiSdfShaderSrc",     "");
 
 	Check(!ffpVs.empty() && !ffpPs.empty(), "Extract FFP HLSL");
 	Check(!ret1A.empty() && !ret1B.empty() && !ret2.empty(), "Extract Retained HLSL");
-	Check(!hbao.empty() && !hbaoMs.empty(), "Extract HBAO HLSL");
+	Check(!hbao.empty() && !hbaoPost.empty() && !hbaoMs.empty(), "Extract HBAO HLSL");
 	Check(!wtSrc.empty() && !ovSrc.empty(), "Extract WorldText/Overlay HLSL");
 	if (g_fails > 0) return;
 
@@ -317,28 +318,26 @@ void TestAllBuiltinShaders()
 		VerifyShaderReflection(e, "cs_5_0", retAll, kRetExpect);
 
 	const struct { const char *e; const char *p; const std::string *s; } kExtra[] = {
-		{ "VsFull",      "vs_4_0", &hbao },
-		{ "PsLinZ",      "ps_4_0", &hbao },
-		{ "PsDownZ",     "ps_4_0", &hbao },
-		{ "PsHbaoMed",   "ps_4_0", &hbao },
-		{ "PsHbaoHi",    "ps_4_0", &hbao },
-		{ "PsBlur",      "ps_4_0", &hbao },
-		{ "PsBlurApply", "ps_4_0", &hbao },
-		{ "PsApply",     "ps_4_0", &hbao },
-		{ "PsLinZMs",    "ps_4_1", &hbaoMs },
-		{ "PsApplyMs",   "ps_4_1", &hbaoMs },
-		{ "WtVSMain",    "vs_4_0", &wtSrc },
-		{ "WtPSOutline", "ps_4_0", &wtSrc },
-		{ "WtPSMain",    "ps_4_0", &wtSrc },
-		{ "OvVSMain",    "vs_4_0", &ovSrc },
-		{ "OvPSMain",    "ps_4_0", &ovSrc },
+		{ "VsFull",             "vs_5_0", &hbaoPost },
+		{ "CsPrefilterDepth",   "cs_5_0", &hbao },
+		{ "CsPrefilterDepthMs", "cs_5_0", &hbaoMs },
+		{ "CsGtao",             "cs_5_0", &hbao },
+		{ "CsDenoise",          "cs_5_0", &hbaoPost },
+		{ "PsApply",            "ps_5_0", &hbaoPost },
+		{ "WtVSMain",           "vs_4_0", &wtSrc },
+		{ "WtPSOutline",        "ps_4_0", &wtSrc },
+		{ "WtPSMain",           "ps_4_0", &wtSrc },
+		{ "OvVSMain",           "vs_4_0", &ovSrc },
+		{ "OvPSMain",           "ps_4_0", &ovSrc },
 	};
 	const std::vector<BindingExpect> hbaoBindings{
 		{"HbaoCb", 0, 112}, {"gDepth", 0, 0}, {"gDepthMs", 0, 0},
-		{"gAoIn", 1, 0}, {"gLinZ", 2, 0}, {"gPt", 0, 0}
+		{"gLinZ", 1, 0}, {"gAoEdges", 2, 0}, {"gAoDenoised", 3, 0},
+		{"uLinZ0", 0, 0}, {"uLinZ1", 1, 0}, {"uLinZ2", 2, 0}, {"uLinZ3", 3, 0},
+		{"uAoOut", 0, 0}, {"uAoDenoised", 0, 0}
 	};
 	for (const auto &it : kExtra) {
-		if (it.s == &hbao || it.s == &hbaoMs) VerifyShaderReflection(it.e, it.p, *it.s, hbaoBindings);
+		if (it.s == &hbao || it.s == &hbaoPost || it.s == &hbaoMs) VerifyShaderReflection(it.e, it.p, *it.s, hbaoBindings);
 		else VerifyShaderReflection(it.e, it.p, *it.s, {});
 	}
 }
