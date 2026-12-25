@@ -11,7 +11,7 @@ constexpr uintptr_t kExeCheckA                 = 0x0082457Cu;
 constexpr uintptr_t kExeCheckB                 = 0x008245BCu;
 constexpr uint16_t  kExeCheckVal               = 0x94BFu;
 constexpr uintptr_t kRadmirActivatePatchSite   = 0x00747FAAu;
-constexpr uintptr_t kRwD3D9DynVbReleaseSite    = 0x007F5A36u; // RwD3D9DynamicVertexBufferCreate: mov eax,[esi+8]; push eax; mov ecx,[eax]; call [ecx+8]
+constexpr uintptr_t kRwD3D9DynVbReleaseSite    = 0x007F5A32u; // RwD3D9DynamicVertexBufferCreate: test esi,esi; je +0x2E; mov eax,[esi+8] (stops before 0x7F5A39!)
 
 // Main loop & timing
 constexpr uintptr_t kIdle                      = 0x0053E920u;

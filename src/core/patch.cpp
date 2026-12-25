@@ -1083,29 +1083,37 @@ void ShutdownRxPipelineInitGuard()
 
 namespace {
 
-// Vanilla RwD3D9DynamicVertexBufferCreate (0x007F5A36):
-//   8B 46 08  mov eax, [esi+8]
-//   50        push eax
-//   8B 08     mov ecx, [eax]   <-- NULL deref when TDR/OOM left node->vb == NULL
-//   FF 51 08  call [ecx+8]
-constexpr uint8_t kRwDynVbExpect[9] = { 0x8Bu, 0x46u, 0x08u, 0x50u, 0x8Bu, 0x08u, 0xFFu, 0x51u, 0x08u };
-uintptr_t         g_rwDynVbResumeAddr = gta::kRwD3D9DynVbReleaseSite + sizeof(kRwDynVbExpect);
-bool              g_rwDynVbGuardOn    = false;
+// Vanilla RwD3D9DynamicVertexBufferCreate (0x007F5A32..0x007F5A38, 7 bytes):
+//   007F5A32: 85 F6     test esi, esi
+//   007F5A34: 74 2E     je   007F5A64
+//   007F5A36: 8B 46 08  mov  eax, [esi+8]
+//   --- 0x007F5A39: 50 8B 08 FF 51 08 (push eax; mov ecx,[eax]; call [ecx+8]) ---
+// We MUST NOT touch 0x007F5A39..0x007F5A3E because Arizona (vorbisfile.dll) late-patches a 5-byte
+// CALL (E8 ..) at 0x007F5A39 during on_load_game; patching at 0x007F5A36 would get bytes +3..+4
+// overwritten into a wild JMP (0x7C68xxxx). Patching 0x007F5A32..0x007F5A38 leaves 0x007F5A39 clean.
+constexpr uint8_t kRwDynVbExpect[7]   = { 0x85u, 0xF6u, 0x74u, 0x2Eu, 0x8Bu, 0x46u, 0x08u };
+uintptr_t         g_rwDynVbAllocAddr   = gta::kRwD3D9DynVbReleaseSite + 4u + 0x2Eu; // 0x007F5A64
+uintptr_t         g_rwDynVbReleaseAddr = gta::kRwD3D9DynVbReleaseSite + 7u;        // 0x007F5A39
+uintptr_t         g_rwDynVbSkipAddr    = gta::kRwD3D9DynVbReleaseSite + 13u;       // 0x007F5A3F
+bool              g_rwDynVbGuardOn     = false;
 
 // Static .text guard (zero VirtualAlloc / zero RWX pages) matching HkRxPipelineCreateGuard.
 __declspec(naked) void HkRwDynVbNullGuard()
 {
 	__asm {
+		test esi, esi
+		je   alloc_new
 		mov  eax, dword ptr [esi + 8]
 		test eax, eax
 		je   skip_release
 		mov  ecx, dword ptr [eax]
 		test ecx, ecx
 		je   skip_release
-		push eax
-		call dword ptr [ecx + 8]
+		jmp  dword ptr [g_rwDynVbReleaseAddr]
 	skip_release:
-		jmp  dword ptr [g_rwDynVbResumeAddr]
+		jmp  dword ptr [g_rwDynVbSkipAddr]
+	alloc_new:
+		jmp  dword ptr [g_rwDynVbAllocAddr]
 	}
 }
 
@@ -1113,14 +1121,16 @@ __declspec(naked) void HkRwDynVbNullGuard()
 
 bool InstallRwDynVbNullGuardAt(uintptr_t site)
 {
-	uint8_t cur[9]{};
+	uint8_t cur[7]{};
 	if (!site || !SafeReadBytes(reinterpret_cast<const void *>(site), cur, sizeof(cur)))
 		return false;
 	if (memcmp(cur, kRwDynVbExpect, sizeof(kRwDynVbExpect)) != 0)
 		return false;
 
-	g_rwDynVbResumeAddr = site + sizeof(kRwDynVbExpect);
-	uint8_t patch[9] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u, 0x90u };
+	g_rwDynVbAllocAddr   = site + 4u + 0x2Eu;
+	g_rwDynVbReleaseAddr = site + 7u;
+	g_rwDynVbSkipAddr    = site + 13u;
+	uint8_t patch[7] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u };
 	const int32_t rel = Rel32(site, reinterpret_cast<uintptr_t>(&HkRwDynVbNullGuard));
 	memcpy(patch + 1, &rel, 4);
 	return PatchBytes(site, kRwDynVbExpect, patch, sizeof(patch));
