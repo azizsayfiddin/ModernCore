@@ -933,7 +933,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 				target = m_lastPluginPresent;
 		}
 		if (target) {
-			t_inPresent = true;
+			t_inPresent = true; QueryPerformanceCounter(&m_dbgPresentHookQpc);
 			HRESULT hr = D3DERR_DEVICELOST; const uint32_t seq0 = m_presentDispatch.sequence;
 			const bool ok = InvokeD3D9PresentDetourSafe(target, this, pSrc, pDst, hWnd, pDirty, hr);
 			if (trace) LogInfo("DIAG: first Present detour returned ok=%d hr=0x%08X internal=%d",
@@ -1126,7 +1126,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	ReplayAllStateToCmd();
 	QueryPerformanceCounter(&tp1);
 	Diag().simPresQpc += static_cast<uint64_t>(tp1.QuadPart - tp0.QuadPart);
-	m_dbgPrevPresEndQpc = tp1.QuadPart; m_dbgBeginSceneQpc = 0; m_dbgEndSceneQpc = 0; SetSimCpuPhase(kSimPhaseGame);
+	m_dbgPrevPresEndQpc = tp1.QuadPart; m_dbgBeginSceneQpc = 0; m_dbgEndSceneQpc = 0; m_dbgPresentHookQpc = {}; SetSimCpuPhase(kSimPhaseGame);
 	return D3D_OK;
 }
 

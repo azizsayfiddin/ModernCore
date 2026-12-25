@@ -414,6 +414,7 @@ public:
 	void                 GetDebugSimPhaseQpc(int64_t &prevPresEnd, int64_t &begScene, int64_t &endScene, float &waitSlotMs) const {
 		prevPresEnd = m_dbgPrevPresEndQpc; begScene = m_dbgBeginSceneQpc; endScene = m_dbgEndSceneQpc; waitSlotMs = m_dbgLastWaitSlotMs;
 	}
+	int64_t              DebugPresentHookQpc() const { return m_dbgPresentHookQpc.QuadPart; }
 	bool                 HasCustomShadersBound() const { return m_vs != nullptr || m_ps != nullptr; }
 	bool                 HasCustomPixelShaderBound() const { return m_ps != nullptr; }
 	const void          *BoundVertexShader() const { return static_cast<const IDirect3DVertexShader9 *>(m_vs); }
@@ -820,6 +821,7 @@ private:
 	int64_t                   m_dbgBeginSceneQpc  = 0;
 	int64_t                   m_dbgEndSceneQpc    = 0;
 	int64_t                   m_dbgPrevPresEndQpc = 0;
+	LARGE_INTEGER             m_dbgPresentHookQpc{}; // [SimThread] Entry into the foreign Present hook, 0 without one.
 	float                     m_dbgLastWaitSlotMs = 0.0f;
 	struct PendingCpuTrim {
 		D11Surface9 *surf   = nullptr;
