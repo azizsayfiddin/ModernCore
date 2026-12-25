@@ -260,6 +260,11 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	}
 	const DWORD dtMs = now - g_lastStatMs;
 	if (dtMs >= 5000u && g_activeDev) {
+		static mc::GpuMemoryLog s_gpuMemory;
+		const auto gpuMem = g_activeDev->GpuMemory();
+		if (s_gpuMemory.Take(gpuMem))
+			mc::LogInfo("GPU_MEM: local=%u/%uMB shared=%u/%uMB over=%d", gpuMem.localUsed, gpuMem.localBudget,
+			            gpuMem.sharedUsed, gpuMem.sharedBudget, gpuMem.Over() ? 1 : 0);
 		g_lastStatMs = now;
 		const double secs = static_cast<double>(dtMs) / 1000.0;
 		const uint32_t replays  = g_activeDev->TakeReplayCount();

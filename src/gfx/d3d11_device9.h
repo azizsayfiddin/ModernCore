@@ -7,6 +7,7 @@
 #include "async_upload_queue.h"
 #include "d3d11_cmd_stream.h"
 #include "d3d11_presenter.h"
+#include "gpu_memory.h"
 #include "d3d11_resources.h"
 #include "d3d9_stub_diag.h"
 #include "map_texture_reserve.h"
@@ -409,6 +410,7 @@ public:
 	void                 DrainStaticTexUploads() { m_presenter.DrainStaticUploadsSync(); }
 	bool                 ReclaimSurfaceCpuWriteAccess(D11Surface9 *surf, bool needNewAlloc, bool wantZero = false);
 	bool                 ReclaimSurfaceCpuWriteAccessLocked(D11Surface9 *surf, bool needNewAlloc, bool wantZero, bool allowFlushMainCmd);
+	GpuMemoryMb          GpuMemory() const { return QueryGpuMemory(m_presenter.Device()); }
 	void                 GetDebugSimPhaseQpc(int64_t &prevPresEnd, int64_t &begScene, int64_t &endScene, float &waitSlotMs) const {
 		prevPresEnd = m_dbgPrevPresEndQpc; begScene = m_dbgBeginSceneQpc; endScene = m_dbgEndSceneQpc; waitSlotMs = m_dbgLastWaitSlotMs;
 	}
