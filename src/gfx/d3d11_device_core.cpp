@@ -1106,7 +1106,7 @@ HRESULT ProxyD3D11Device9::PresentLocked(LARGE_INTEGER tp0)
 	}
 
 	LARGE_INTEGER tw0{}, tw1{}, tf{}; QueryPerformanceCounter(&tw0);
-	m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot);
+	m_curCmd = &m_presenter.AcquireWriteSlot(m_curSlot, true);
 	QueryPerformanceCounter(&tw1); QueryPerformanceFrequency(&tf);
 	m_dbgLastWaitSlotMs = (tf.QuadPart > 0) ? static_cast<float>(static_cast<double>(tw1.QuadPart - tw0.QuadPart) * 1000.0 / static_cast<double>(tf.QuadPart)) : 0.0f;
 	if (g_cfg.autoDumpFrame > 0u && nextFrameId == g_cfg.autoDumpFrame)

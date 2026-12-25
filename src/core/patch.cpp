@@ -856,6 +856,10 @@ bool IsGta10US()
 
 bool IsProcessLAA()
 {
+	static std::atomic<int8_t> s_cached{ -1 };
+	const int8_t cached = s_cached.load(std::memory_order_acquire);
+	if (cached >= 0)
+		return cached != 0;
 	HMODULE exe = GetModuleHandleA(nullptr);
 	if (!exe)
 		return false;
@@ -866,7 +870,9 @@ bool IsProcessLAA()
 	auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
 	if (!IsReadableRange(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE)
 		return false;
-	return (nt->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) != 0;
+	const bool laa = (nt->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) != 0;
+	s_cached.store(laa ? 1 : 0, std::memory_order_release);
+	return laa;
 }
 
 bool HasLocalD3D9Dll()

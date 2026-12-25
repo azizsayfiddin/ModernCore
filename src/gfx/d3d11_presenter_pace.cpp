@@ -1461,4 +1461,19 @@ void D3D11Presenter::SyncGammaLutOnRenderThread()
 		m_exec.UpdateGammaLut(tmp);
 }
 
+void D3D11Presenter::WaitForVisibleQueueSlot()
+{
+	if (!m_evQueuePop) return;
+	for (;;) {
+		if (m_stop.load(std::memory_order_acquire) || IsDeviceRemoved()) return;
+		const int limit = MaxQueuedVisibleFrames(m_gpuBoundAtomic.load(std::memory_order_acquire),
+		                                         m_awaitingPendingVs.load(std::memory_order_acquire), kNumSlots);
+		if (m_queuedVisible.load(std::memory_order_acquire) < limit) return;
+		const DWORD r = MsgWaitForMultipleObjects(1, &m_evQueuePop, FALSE, 16, QS_SENDMESSAGE);
+		if (r == WAIT_FAILED) return;
+		MSG msg{};
+		PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+	}
+}
+
 } // namespace mc::gfx

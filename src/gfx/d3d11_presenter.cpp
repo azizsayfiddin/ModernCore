@@ -155,6 +155,7 @@ bool D3D11Presenter::Init(HWND hwnd, UINT width, UINT height)
 	m_evSyncDone   = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	m_evMainPaused = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	m_evMainResume = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	m_evQueuePop   = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	if (HMODULE k32 = GetModuleHandleA("kernel32.dll")) {
 		auto fn = reinterpret_cast<CreateWaitableTimerExWFn>(GetProcAddress(k32, "CreateWaitableTimerExW"));
 		if (fn) m_paceTimer = fn(nullptr, nullptr, kHiResTimerFlag, TIMER_ALL_ACCESS);
@@ -229,6 +230,9 @@ void D3D11Presenter::Shutdown()
 		--m_qCount;
 	}
 	m_qHead = m_qTail = m_qCount = 0;
+	m_queuedVisible.store(0, std::memory_order_release);
+	m_awaitingPendingVs.store(false, std::memory_order_release);
+	m_gpuBoundAtomic.store(false, std::memory_order_release);
 	m_syncFn = nullptr; m_syncUser = nullptr; m_syncPreserveReplay = false;
 	m_hasPendingWork.store(false, std::memory_order_release);
 	for (int i = 0; i < kNumSlots; ++i) {
@@ -278,6 +282,7 @@ void D3D11Presenter::Shutdown()
 	if (m_evSyncDone)   { CloseHandle(m_evSyncDone);   m_evSyncDone   = nullptr; }
 	if (m_evMainPaused) { CloseHandle(m_evMainPaused); m_evMainPaused = nullptr; }
 	if (m_evMainResume) { CloseHandle(m_evMainResume); m_evMainResume = nullptr; }
+	if (m_evQueuePop)   { CloseHandle(m_evQueuePop);   m_evQueuePop   = nullptr; }
 	m_slotEvents.Shutdown();
 }
 
@@ -472,8 +477,9 @@ void D3D11Presenter::WaitWithMsgPump(HANDLE ev)
 	}
 }
 
-FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot)
+FrameCmdBuffer &D3D11Presenter::AcquireWriteSlot(int &outSlot, bool isFrameBoundary)
 {
+	if (isFrameBoundary) WaitForVisibleQueueSlot();
 	// Scan for an already-free slot first so SimThread never stalls on a pinned m_replaySlot during offscreen flushes.
 	int slot = -1;
 	for (int i = 0; i < kNumSlots; ++i) {
@@ -555,6 +561,7 @@ void D3D11Presenter::SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID
 	m_pendingWork[m_qTail] = { slot, colorSrv, mainRtv, releaseQueue, frameId, isMinimized, allowReplay, preserveReplay, executed };
 	m_qTail = (m_qTail + 1) % kNumSlots;
 	++m_qCount;
+	if (!preserveReplay && colorSrv) m_queuedVisible.fetch_add(1, std::memory_order_acq_rel);
 	m_hasPendingWork.store(true, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	SetEvent(m_evWake);
@@ -635,6 +642,7 @@ void D3D11Presenter::AcquireBackbuffer()
 	m_localEmaPaceWaitMs  = 0.0f;
 	m_framePaceWaitQpc    = 0LL;
 	m_gpuBoundState.Reset();
+	m_gpuBoundAtomic.store(false, std::memory_order_release);
 	m_repGpuMs.store(0.0f, std::memory_order_relaxed);
 	m_repTsFrameId[0] = m_repTsFrameId[1] = UINT64_MAX;
 	m_gpuPaceCompletedSeq = m_gpuPaceIssuedSeq;
@@ -647,143 +655,6 @@ void D3D11Presenter::Drain()
 	RunSyncOnRenderThread([](void *, ID3D11Device *, ID3D11DeviceContext *ctx) {
 		if (ctx) ctx->Flush();
 	}, nullptr);
-}
-
-bool D3D11Presenter::ExecuteReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
-                                        ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-                                        uint8_t *dst, uint32_t dstPitch, ReadbackTimes *times,
-                                        bool allowInterleave)
-{
-	if (!dev || !dctx || !tex || !dst || w == 0 || h == 0 || IsDeviceRemoved())
-		return false;
-	D3D11_TEXTURE2D_DESC td{};
-	tex->GetDesc(&td);
-	if (td.MipLevels == 0u || subres / td.MipLevels >= td.ArraySize)
-		return false;
-	const UINT level = subres % td.MipLevels;
-	if (w != (std::max)(1u, td.Width >> level) || h != (std::max)(1u, td.Height >> level))
-		return false;
-	const auto mip = GetReadbackFootprint(td.Format, w, h);
-	if (!m_rbStaging.Ensure(dev, td.Format, mip)) return false;
-	auto *staging = m_rbStaging.Get();
-	LARGE_INTEGER stamp{};
-	if (times && QueryPerformanceCounter(&stamp)) times->beforeCopy = stamp.QuadPart;
-	if (td.SampleDesc.Count > 1u) {
-		auto *resolved = m_rbStaging.AcquireResolveTarget(dev, td.Format, td.Width, td.Height);
-		if (!resolved) return false;
-		dctx->ResolveSubresource(resolved, 0, tex, subres, td.Format);
-		tex = resolved;
-		subres = 0u;
-	}
-	if (times && m_readbackSubmit.execEnd) {
-		times->submit = m_readbackSubmit;
-		times->submit.copyStart = ReadbackQpc();
-	}
-	dctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, subres, nullptr);
-	LARGE_INTEGER rbT0{};
-	QueryPerformanceCounter(&rbT0);
-	const bool inReadbackBurst = (m_lastReadbackDoneQpc > 0) &&
-	                             ((rbT0.QuadPart - m_lastReadbackDoneQpc) < (m_qpcFreq * 5LL) / 1000LL) &&
-	                             ((rbT0.QuadPart - m_lastPresentQpc) < (m_qpcFreq * 16LL) / 1000LL);
-	const bool canInterleave = allowInterleave && !inReadbackBurst && (m_lastGpuMs <= 12.0f) &&
-	                           (m_replaySlot >= 0) && m_cachedFocused && g_cfg.decoupledTick &&
-	                           g_cfg.cameraInterp && (GetMaxFps() == 0u || GetMaxFps() > g_cfg.simHz) &&
-	                           SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
-	                           !m_deviceRemoved.load(std::memory_order_acquire);
-	D3D11_MAPPED_SUBRESOURCE ms{};
-	HRESULT hr = E_FAIL;
-	// Wall time to mapped pixels includes any replay interleaved while the GPU is busy.
-	if (times && QueryPerformanceCounter(&stamp)) times->mapBegin = stamp.QuadPart;
-	if (canInterleave) {
-		dctx->Flush();
-		LARGE_INTEGER rbNow{};
-		const int64_t fastPollLimit = (m_qpcFreq * 2LL) / 1000LL; // 2.0 ms fast-poll before interleaving a live Replay frame
-		int64_t nextReplayQpc = rbT0.QuadPart + fastPollLimit;
-		uint32_t interleaved = 0u;
-		for (;;) {
-			if (IsDeviceRemoved()) return false;
-			hr = dctx->Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
-			if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
-			QueryPerformanceCounter(&rbNow);
-			if (rbNow.QuadPart < nextReplayQpc) {
-				YieldProcessor();
-				continue;
-			}
-			RenderHeartbeat();
-			// Cap to at most 1 interleaved Replay per readback so busy GPUs never starve SimHz.
-			if (interleaved >= 1u || m_stop.load(std::memory_order_acquire) || !ExecuteDecoupledReplay(false)) {
-				if (IsDeviceRemoved()) return false;
-				hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
-				break;
-			}
-			++interleaved;
-			QueryPerformanceCounter(&rbNow);
-			nextReplayQpc = rbNow.QuadPart + fastPollLimit;
-		}
-	} else {
-		hr = dctx->Map(staging, 0, D3D11_MAP_READ, 0, &ms);
-	}
-	if (times && QueryPerformanceCounter(&stamp)) times->mapEnd = stamp.QuadPart;
-	if (FAILED(hr))
-		return false;
-	const uint32_t copyRow = (std::min)(dstPitch, static_cast<uint32_t>(ms.RowPitch));
-	for (uint32_t y = 0; y < mip.rows; ++y) {
-		memcpy(dst + static_cast<size_t>(y) * dstPitch,
-		       static_cast<const uint8_t *>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
-		       copyRow);
-	}
-	dctx->Unmap(staging, 0);
-	RecordReadbackDone();
-	return true;
-}
-
-bool D3D11Presenter::ExecuteBufReadbackNow(ID3D11Device *dev, ID3D11DeviceContext *dctx,
-                                           ID3D11Buffer *buf, uint32_t size, uint8_t *dst,
-                                           ReadbackTimes *times)
-{
-	if (!dev || !dctx || !buf || !dst || size == 0u || IsDeviceRemoved())
-		return false;
-	D3D11_BUFFER_DESC srcDesc{};
-	buf->GetDesc(&srcDesc);
-	const uint32_t copyBytes = (std::min)(size, srcDesc.ByteWidth);
-	if (copyBytes == 0u || !m_rbBufStaging.Ensure(dev, copyBytes))
-		return false;
-	ID3D11Buffer *stg = m_rbBufStaging.Get();
-	D3D11_BOX srcBox{ 0u, 0u, 0u, copyBytes, 1u, 1u };
-	LARGE_INTEGER t{};
-	if (times && QueryPerformanceCounter(&t)) times->beforeCopy = t.QuadPart;
-	dctx->CopySubresourceRegion(stg, 0u, 0u, 0u, 0u, buf, 0u, &srcBox);
-	D3D11_MAPPED_SUBRESOURCE ms{};
-	if (times && QueryPerformanceCounter(&t)) times->mapBegin = t.QuadPart;
-	const HRESULT mapped = dctx->Map(stg, 0, D3D11_MAP_READ, 0, &ms);
-	if (times && QueryPerformanceCounter(&t)) times->mapEnd = t.QuadPart;
-	if (FAILED(mapped) || !ms.pData)
-		return false;
-	memcpy(dst, ms.pData, copyBytes);
-	dctx->Unmap(stg, 0);
-	RecordReadbackDone();
-	return true;
-}
-
-bool D3D11Presenter::ReadbackTexToCpu(ID3D11Texture2D *tex, uint32_t subres, uint32_t w, uint32_t h,
-                                      uint8_t *dst, uint32_t dstPitch, bool preserveReplay, bool resolveMain, ReadbackTimes *times)
-{
-	if (!tex || !dst || w == 0 || h == 0 || IsDeviceRemoved())
-		return false;
-	struct RbCtx {
-		D3D11Presenter  *self;
-		ID3D11Texture2D *tex;
-		uint32_t         subres, w, h, dstPitch;
-		uint8_t         *dst;
-		ReadbackTimes   *times;
-		bool             resolveMain, ok;
-	} ctx{ this, tex, subres, w, h, dstPitch, dst, times, resolveMain, false };
-	RunSyncOnRenderThread([](void *u, ID3D11Device *dev, ID3D11DeviceContext *dctx) {
-		auto *c = static_cast<RbCtx *>(u);
-		ID3D11Texture2D *src = c->resolveMain ? c->self->ResolveMainReadbackTex(c->tex, c->w, c->h) : c->tex;
-		c->ok = c->self->ExecuteReadbackNow(dev, dctx, src, (src != c->tex) ? 0u : c->subres, c->w, c->h, c->dst, c->dstPitch, c->times);
-	}, &ctx, preserveReplay);
-	return ctx.ok;
 }
 
 bool D3D11Presenter::CheckHeartbeatStalled() const
@@ -814,9 +685,12 @@ void D3D11Presenter::OnRenderThreadCrash(DWORD exCode)
 	}
 	m_syncFn = nullptr;
 	m_syncUser = nullptr;
+	m_queuedVisible.store(0, std::memory_order_release);
+	m_awaitingPendingVs.store(false, std::memory_order_release);
 	ReleaseSRWLockExclusive(&m_queueLock);
 	if (m_evSyncDone)   SetEvent(m_evSyncDone);
 	if (m_evMainPaused) SetEvent(m_evMainPaused);
+	if (m_evQueuePop)   SetEvent(m_evQueuePop);
 	SentinelOnTdr();
 }
 
@@ -1184,6 +1058,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	if (m_paceStateResetReq.exchange(false, std::memory_order_acq_rel)) {
 		m_gpuBoundState.Reset();
+	m_gpuBoundAtomic.store(false, std::memory_order_release);
 		m_localEmaPresMs   = 0.0f;
 		m_cefPreemptStreak = 0u;
 	}
@@ -1202,8 +1077,12 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		WaitForGpuPaceSlot(1u, false);
 		if (work == PresentWork::Minimized) Sleep(16);
 	} else if ((wantInterp ? (wi.allowReplay || m_gpuPaceIssuedSeq > m_gpuPaceCompletedSeq) : m_gpuBoundState.active) &&
-	         g_cfg.decoupledTick && !ShouldBypassGpuPaceQuery(cap, curFps))
-		WaitForGpuPaceSlot(wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u) : 2u, false);
+	         (g_cfg.decoupledTick || m_gpuBoundState.active) && !ShouldBypassGpuPaceQuery(cap, curFps)) {
+		const uint32_t depth = wantInterp ? (wi.allowReplay ? ComputeGpuPaceDepth(cap, curFps) : 1u)
+			: GpuBoundNoReplayState::NonReplayPaceDepth(m_gpuBoundState.active, m_lastGpuMs, m_emaSimExecMs.load(std::memory_order_relaxed), curFps);
+		if (!wantInterp) m_paceDepthState = depth;
+		if (depth > 0u) WaitForGpuPaceSlot(depth, false);
+	} else if (!wantInterp) { m_paceDepthState = 0u; }
 	if (IsDeviceRemoved()) return cancel();
 	LARGE_INTEGER t0{}, t1{}; QueryPerformanceCounter(&t0);
 	const float simLeadMs = ComputeSimLeadMs(m_localEmaSimLeadMs, cap, paceWithCap);
@@ -1239,7 +1118,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 	const bool hudActive = UiIsHudVisible() || UiIsMenuOpen();
 	static uint32_t s_hiddenGpuQ = 0u;
 	const bool sampleGpuQ = GpuBoundNoReplayState::ShouldSampleSimGpuTimer(
-		hudActive, m_gpuBoundState.active, m_lastGpuMs, effCfgSimHz, s_hiddenGpuQ);
+		hudActive, m_gpuBoundState.active, m_lastGpuMs, effCfgSimHz, s_hiddenGpuQ, cap);
 	const bool doGpuQ = !m_exec.WantsGpuProfNextSim() &&
 	                    sampleGpuQ &&
 	                    m_tsDisjoint[m_tsWriteIdx] && m_tsStart[m_tsWriteIdx] && m_tsEnd[m_tsWriteIdx];
@@ -1380,6 +1259,10 @@ void D3D11Presenter::ThreadLoop()
 				--m_qCount;
 				hasWork = true;
 				syncWaiting = (m_syncFn != nullptr);
+				if (!wi.preserveReplay && wi.colorSrv) {
+					if (m_queuedVisible.fetch_sub(1, std::memory_order_acq_rel) <= 1) m_queuedVisible.store(0, std::memory_order_release);
+					if (m_evQueuePop) SetEvent(m_evQueuePop);
+				}
 			} else if (m_syncFn) {
 				sFn = m_syncFn; sUser = m_syncUser; sPreserveReplay = m_syncPreserveReplay;
 				m_syncFn = nullptr; m_syncUser = nullptr; m_syncPreserveReplay = false;
@@ -1394,12 +1277,17 @@ void D3D11Presenter::ThreadLoop()
 			RenderHeartbeat();
 			// Keep the complete previous world live until this submission can bind its real VS.
 			auto &cmd = m_cmdBufs[wi.slot];
-			while (cmd.HasPendingVs() && wi.allowReplay && wi.colorSrv && !wi.isMinimized && !syncWaiting &&
-			       m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
-			       SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
-			       !m_stop.load(std::memory_order_acquire) && !m_deviceRemoved.load(std::memory_order_acquire)) {
-				if (!ExecuteDecoupledReplay(true, true)) break;
-				RenderHeartbeat();
+			if (cmd.HasPendingVs()) {
+				m_awaitingPendingVs.store(true, std::memory_order_release);
+				if (m_evQueuePop) SetEvent(m_evQueuePop);
+				while (cmd.HasPendingVs() && wi.allowReplay && wi.colorSrv && !wi.isMinimized && !syncWaiting &&
+				       m_replaySlot >= 0 && m_cachedFocused && g_cfg.decoupledTick &&
+				       SentinelLevel() >= DegradeLevel::kL4UniversalUltra &&
+				       !m_stop.load(std::memory_order_acquire) && !m_deviceRemoved.load(std::memory_order_acquire)) {
+					if (!ExecuteDecoupledReplay(true, true)) break;
+					RenderHeartbeat();
+				}
+				m_awaitingPendingVs.store(false, std::memory_order_release);
 			}
 			DrainStaticTexUploads(0, !syncWaiting);
 			ExecutePresent(wi);

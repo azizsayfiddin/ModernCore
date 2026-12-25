@@ -76,7 +76,7 @@ public:
 	ID3D11DeviceContext *ImmediateContext() const { return m_ctx; }
 	TextureDeviceLoss &TextureLoss() { return m_textureLoss; }
 
-	FrameCmdBuffer &AcquireWriteSlot(int &outSlot);
+	FrameCmdBuffer &AcquireWriteSlot(int &outSlot, bool isFrameBoundary = false);
 	void            SubmitSlot(int slot, ID3D11ShaderResourceView *colorSrv, ID3D11RenderTargetView *mainRtv,
 	                           bool isMinimized, DeferredReleaseQueue *releaseQueue, uint64_t frameId,
 	                           bool allowReplay = true, bool preserveReplay = false);
@@ -200,6 +200,7 @@ private:
 	void PollGpuTimer();
 	void PollReplayGpuTimer();
 	void WaitWithMsgPump(HANDLE ev);
+	void WaitForVisibleQueueSlot();
 
 	HWND                    m_hwnd = nullptr;
 	DWORD                   m_hwndThreadId = 0;
@@ -253,8 +254,12 @@ private:
 	HANDLE                  m_evSyncDone   = nullptr;
 	HANDLE                  m_evMainPaused = nullptr;
 	HANDLE                  m_evMainResume = nullptr;
+	HANDLE                  m_evQueuePop   = nullptr;
 	std::atomic<bool>       m_inMainSwapOp{false};
 	std::atomic<bool>       m_hasPendingWork{false}; // [Atomic: Sim->Render] lock-free wake check for GPU pace spin
+	std::atomic<int>        m_queuedVisible{0};      // [Atomic: Sim/Render] visible (!preserveReplay) frames in m_pendingWork
+	std::atomic<bool>       m_awaitingPendingVs{false}; // [Atomic: Render->Sim] true while ThreadLoop waits on Async VS
+	std::atomic<bool>       m_gpuBoundAtomic{false}; // [Atomic: Render->Sim] mirrors m_gpuBoundState.active
 	std::atomic<bool>       m_stop{false};
 
 	SRWLOCK                 m_queueLock = SRWLOCK_INIT;
@@ -378,8 +383,9 @@ private:
 		bool justEntered = false;
 		const bool active = m_gpuBoundState.Update(
 			effCfgSimHz, cap, curFps, m_replayExecForSim,
-			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered);
+			m_emaSimExecMs.load(std::memory_order_relaxed), m_localEmaPresMs, m_lastGpuMs, justEntered, m_localEmaPaceWaitMs);
 		if (justEntered) m_repGpuMs.store(0.0f, std::memory_order_relaxed);
+		m_gpuBoundAtomic.store(active, std::memory_order_release);
 		return active;
 	}
 	float                     m_localEmaPresMs    = 0.0f;

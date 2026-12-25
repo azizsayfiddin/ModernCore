@@ -105,23 +105,39 @@ struct GpuBoundNoReplayState {
 		active              = false;
 	}
 
+	// Effective frame-rate budget for GPU saturation detection: Replay targets effCfgSimHz when cap > effCfgSimHz
+	// (or uncapped), capped lockstep targets cap (e.g. MaxFps=60 <= SimHz=100 on 15W iGPU/DXVK, #257),
+	// and uncapped lockstep (SimHz=0, MaxFps=0) falls back to 60 Hz so heavy GPU stalls still cap queue latency.
+	static constexpr uint32_t EffectiveTargetHz(uint32_t effCfgSimHz, uint32_t cap) noexcept {
+		if (effCfgSimHz > 0u && (cap == 0u || cap > effCfgSimHz)) return effCfgSimHz;
+		if (cap > 0u) return cap;
+		return 60u;
+	}
+
+	static uint32_t NonReplayPaceDepth(bool gpuBoundActive, float lastGpuMs, float emaSimExecMs, float curFps) noexcept {
+		if (!gpuBoundActive) return 0u;
+		if (lastGpuMs >= 14.0f || emaSimExecMs >= 16.0f || (curFps > 1.0f && curFps < 55.0f))
+			return 1u;
+		return 2u;
+	}
+
 	bool Update(uint32_t effCfgSimHz, uint32_t cap, float curFps, uint32_t replayExecForSim,
-	            float emaSimExecMs, float emaPresMs, float lastGpuMs, bool &outJustEntered) {
+	            float emaSimExecMs, float emaPresMs, float lastGpuMs, bool &outJustEntered,
+	            float emaPaceWaitMs = 0.0f) {
 		outJustEntered = false;
-		if (effCfgSimHz == 0u || (cap > 0u && cap <= effCfgSimHz)) {
-			Reset();
-			return false;
-		}
-		const float simBudgetMs = 1000.0f / static_cast<float>(effCfgSimHz);
-		const float rtFrameMs   = emaSimExecMs + emaPresMs;
+		const uint32_t targetHz = EffectiveTargetHz(effCfgSimHz, cap);
+		const float simBudgetMs = 1000.0f / static_cast<float>(targetHz);
+		// Include GPU pace wait when GPU timestamps are unavailable (<=0) so activating WaitForGpuPaceSlot
+		// does not move GPU blocking out of SimExec and cause 12-frame active/inactive oscillation.
+		const float rtFrameMs   = emaSimExecMs + emaPresMs + ((lastGpuMs <= 0.0f) ? emaPaceWaitMs : 0.0f);
 		if (!active) {
-			// Only classify as GPU/RT-bound when GPU or RenderThread is actually near/over Sim budget:
+			// Only classify as GPU/RT-bound when GPU or RenderThread is actually near/over target budget:
 			// a CPU-bound SimThread (e.g. 78 Hz Sim with 6.1 ms GPU and 6.0 ms RT, #71973) has ample GPU
 			// headroom and MUST keep Replay pinned instead of entering a Replay-starved death spiral.
 			const bool gpuOrRtBusy = (lastGpuMs >= simBudgetMs * 0.88f) ||
 			                         (rtFrameMs >= simBudgetMs * 0.88f) ||
 			                         (lastGpuMs <= 0.0f && rtFrameMs <= 0.0f);
-			if (replayExecForSim == 0u && curFps > 1.0f && curFps < static_cast<float>(effCfgSimHz) * 0.94f && gpuOrRtBusy) {
+			if (replayExecForSim == 0u && curFps > 1.0f && curFps < static_cast<float>(targetHz) * 0.94f && gpuOrRtBusy) {
 				if (++noReplaySimStreak >= 12u) {
 					active              = true;
 					gpuRecoverStreak    = 0u;
@@ -135,7 +151,7 @@ struct GpuBoundNoReplayState {
 			const bool rtHeadroom = (rtFrameMs > 0.0f && rtFrameMs < simBudgetMs * 0.78f);
 			// When GPU timestamp is unavailable (<=0 on disjoint/driver stall), allow clean RT headroom to recover.
 			const bool gpuFast    = rtHeadroom && (lastGpuMs <= 0.0f || lastGpuMs < simBudgetMs * 0.78f);
-			const bool fpsUp      = (curFps >= static_cast<float>(effCfgSimHz) * 0.98f) &&
+			const bool fpsUp      = (curFps >= static_cast<float>(targetHz) * 0.98f) &&
 			                        (rtFrameMs <= 0.0f || rtFrameMs < simBudgetMs * 0.88f);
 			// Escape [0.78, 0.88) * simBudgetMs deadband after 180 Sim frames (#155 80 FPS trap) without disturbing
 			// genuinely RT/GPU-bound (>= 0.88) locks (#51426).
@@ -156,16 +172,28 @@ struct GpuBoundNoReplayState {
 	}
 
 	// Never throttle GPU timestamp polling to 1/32 when GpuBoundNoReplay is active or lastGpuMs is near/over
-	// the Replay budget; otherwise HudEnabled=0 traps m_lastGpuMs stale and locks FPS at 60/80 until relog (#165/#155).
+	// the target budget; otherwise HudEnabled=0 traps m_lastGpuMs stale and locks FPS at 60/80 until relog (#165/#155/#257).
 	static bool ShouldSampleSimGpuTimer(bool hudActive, bool gpuBoundActive, float lastGpuMs,
-	                                    uint32_t effCfgSimHz, uint32_t &hiddenCounter) {
+	                                    uint32_t effCfgSimHz, uint32_t &hiddenCounter, uint32_t cap = 0u) {
 		if (hudActive || gpuBoundActive) return true;
-		if (effCfgSimHz > 0u && lastGpuMs >= (1000.0f / static_cast<float>(effCfgSimHz)) * 0.78f)
+		const uint32_t targetHz = EffectiveTargetHz(effCfgSimHz, cap);
+		if (targetHz > 0u && lastGpuMs >= (1000.0f / static_cast<float>(targetHz)) * 0.78f)
 			return true;
 		++hiddenCounter;
 		return (hiddenCounter & (hiddenCounter < 256u ? 7u : 31u)) == 0u;
 	}
 };
+
+// Backpressure cap for queued visible Sim frames in D3D11Presenter::m_pendingWork:
+// keeps normal latency equivalent to quad-buffering (2), tightens to 1 when GPU-bound (#257) so SimThread
+// never stacks 3-7 frames (100-300 ms) of stale input ahead of RenderThread, and opens the full cushion
+// only while RenderThread is actively waiting on Async VS shader compilation (#390502).
+inline int MaxQueuedVisibleFrames(bool gpuBoundActive, bool awaitingPendingVs, int maxSlots) noexcept
+{
+	const int hardMax = (std::max)(1, maxSlots - 2);
+	if (awaitingPendingVs) return hardMax;
+	return (std::min)(hardMax, gpuBoundActive ? 1 : 2);
+}
 
 struct GpuPaceDepthPolicy {
 	static constexpr uint32_t kReplaySampleInterval = 128u;
@@ -190,8 +218,12 @@ struct GpuPaceDepthPolicy {
 
 	static int64_t WaitBudgetQpc(bool yieldOnWork, float effGpu, uint32_t buffers, int64_t freq, int64_t waited)
 	{
-		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u)
-			return (freq * 35LL) / 1000LL;
+		if (yieldOnWork || !(effGpu > 0.0f && effGpu < 4.0f) || buffers < 4u) {
+			const int64_t capMs = (!yieldOnWork && effGpu > 25.0f)
+				? (std::min)(static_cast<int64_t>(80), static_cast<int64_t>(effGpu * 1.5f))
+				: static_cast<int64_t>(35);
+			return (freq * capMs) / 1000LL;
+		}
 
 		// A new Sim can interrupt Replay on the same outstanding fence. Both waits precede one Present.
 		// int64_t is long long on MSVC and long on the LP64 hosts, so the literal needs the same type:

@@ -95,8 +95,44 @@ static void TestGpuBoundEntry()
 	Check(recovering.active, "eleven good frames are not enough to leave");
 	recovering.Update(simHz, cap, 80.0f, 0u, 2.0f, 3.0f, 3.0f, entered);
 	Check(!recovering.active, "the twelfth leaves");
-	Check(!recovering.Update(simHz, simHz, 30.0f, 0u, 9.0f, 9.0f, 9.0f, entered),
-	      "a cap at or below Sim Hz keeps the state off");
+	// #257: MaxFps <= SimHz (e.g. SimHz=100, MaxFps=60 on a 15W iGPU/DXVK running at 32 FPS / 26.4 ms GPU)
+	// MUST engage GPU-bound pacing after 12 frames, drop non-Replay pace depth to 1, and recover cleanly
+	// once GPU returns below the 60 Hz budget, without falsely firing on a CPU-bound Sim with GPU headroom.
+	GpuBoundNoReplayState capped;
+	entered = false;
+	for (int i = 0; i < 20; ++i) capped.Update(100u, 60u, 40.0f, 0u, 2.5f, 0.2f, 4.0f, entered);
+	Check(!capped.active && !entered, "CPU-bound Sim under MaxFps=60 with fast GPU stays off");
+	for (int i = 0; i < 11; ++i) capped.Update(100u, 60u, 32.3f, 0u, 30.2f, 0.03f, 26.36f, entered);
+	Check(!capped.active, "capped GPU saturation waits for the 12-frame streak");
+	capped.Update(100u, 60u, 32.3f, 0u, 30.2f, 0.03f, 26.36f, entered);
+	Check(entered && capped.active, "MaxFps <= SimHz engages GPU-bound state under GPU saturation (#257)");
+	Check(GpuBoundNoReplayState::NonReplayPaceDepth(capped.active, 26.36f, 3.0f, 32.3f) == 1u,
+	      "heavy GPU saturation uses 1-in-flight GPU pace depth");
+	Check(GpuBoundNoReplayState::NonReplayPaceDepth(capped.active, 11.0f, 8.0f, 58.0f) == 2u,
+	      "moderate GPU-bound state uses 2-in-flight GPU pace depth");
+	// Broken GPU timer (lastGpuMs=0) while WaitForGpuPaceSlot absorbs the GPU stall must stay locked without oscillation.
+	int oscFlips = 0;
+	bool oscPrev = capped.active;
+	for (int i = 0; i < 60; ++i) {
+		const bool cur = capped.Update(100u, 60u, 32.3f, 0u, 3.0f, 0.03f, 0.0f, entered, 25.0f);
+		if (cur != oscPrev) { ++oscFlips; oscPrev = cur; }
+	}
+	Check(capped.active && oscFlips == 0, "paceWait keeps broken-timer GPU saturation stable without oscillation");
+	for (int i = 0; i < 12; ++i) capped.Update(100u, 60u, 60.0f, 0u, 3.0f, 0.2f, 11.5f, entered);
+	Check(!capped.active, "capped GPU-bound state recovers cleanly when GPU drops below budget");
+
+	// Uncapped lockstep (SimHz=0, MaxFps=0): idle at 200 FPS, active when crushed to 32 FPS.
+	GpuBoundNoReplayState lockstep;
+	for (int i = 0; i < 20; ++i) lockstep.Update(0u, 0u, 200.0f, 0u, 2.0f, 0.2f, 3.0f, entered);
+	Check(!lockstep.active, "fast uncapped lockstep stays off");
+	for (int i = 0; i < 12; ++i) lockstep.Update(0u, 0u, 32.0f, 0u, 30.0f, 0.1f, 26.0f, entered);
+	Check(lockstep.active, "saturated uncapped lockstep activates GPU-bound pacing");
+
+	// Sim queue backpressure: tightens to 1 when GPU-bound, 2 normally, full cushion only during Async VS wait.
+	Check(MaxQueuedVisibleFrames(true,  false, 8) == 1, "GPU-bound caps queued visible frames to 1");
+	Check(MaxQueuedVisibleFrames(false, false, 8) == 2, "normal mode caps queued visible frames to 2");
+	Check(MaxQueuedVisibleFrames(false, true,  8) == 6, "Async VS wait opens full 6-frame cushion");
+	Check(MaxQueuedVisibleFrames(true,  true,  8) == 6, "Async VS wait still opens cushion if GPU-bound");
 }
 
 // Pace depth decides how many frames may be in flight. The CEF ladder (#57229) is the delicate part:
@@ -374,6 +410,10 @@ static void TestReplaySampling()
 	      "waiting already spent leaves no budget");
 	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 2.0f, 3u, freq, 0) == freq * 35 / 1000,
 	      "fewer than four buffers falls back to the fixed budget");
+	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 28.0f, 4u, freq, 0) == freq * 42 / 1000,
+	      "heavy GPU frames (>25ms) extend pace wait budget to 1.5x so the fence finishes");
+	Check(GpuPaceDepthPolicy::WaitBudgetQpc(false, 90.0f, 4u, freq, 0) == freq * 80 / 1000,
+	      "extended pace wait budget is capped at 80ms");
 }
 
 // The block trace explains why the previous frame could not be shown again.
@@ -448,6 +488,9 @@ static void TestHiddenTimerSampling()
 			return;
 		}
 	}
+	uint32_t capCtr = 500u;
+	Check(GpuBoundNoReplayState::ShouldSampleSimGpuTimer(false, false, 14.0f, 0u, capCtr, 60u),
+	      "hidden HUD keeps sampling GPU timer when near/over MaxFps=60 budget");
 }
 
 int main()
