@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "core/debug_activity.h"
 #include "core/config.h"
+#include "core/config_log.h"
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
 #include "core/debug_diag.h"
@@ -249,6 +250,12 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	}
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {
 		g_lastTelMs = now;
+		// The menu, chat commands and session overrides all end up here. A dragged slider gives one line per second.
+		static mc::Config s_loggedConfig = mc::g_bootConfig;
+		char changes[768];
+		if (mc::FormatConfigChanges(s_loggedConfig, mc::g_cfg, changes, sizeof(changes)))
+			mc::LogInfo("Config changed: %s", changes);
+		s_loggedConfig = mc::g_cfg;
 		const auto ds = g_activeDev->LastFrameDrawStats();
 		const uint32_t freeVaMB = mc::SentinelQueryFreeVaMB();
 		mc::TelemetrySetDrawsAndVa(ds.rigid, ds.skinned, ds.im3d, ds.passthrough, ds.worldText,
@@ -479,6 +486,10 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		            mc::g_cfg.retainedStatic ? 1 : 0, mc::g_cfg.retainedDynamic ? 1 : 0, mc::g_cfg.retainedIm3D ? 1 : 0,
 		            mc::g_cfg.hiZCulling ? 1 : 0, mc::g_cfg.decoupledTick ? 1 : 0, mc::g_cfg.rawInput1000Hz ? 1 : 0,
 		            mc::g_cfg.simHz, mc::g_cfg.pedTickHz, mc::g_cfg.maxFps);
+		mc::g_bootConfig = mc::g_cfg;
+		char custom[768];
+		if (mc::FormatConfigCustom(mc::g_cfg, custom, sizeof(custom)))
+			mc::LogInfo("Config custom (default->yours): %s", custom);
 		mc::InstallModloaderExceptionGuard();
 		mc::InstallRxPipelineInitGuard();
 		mc::InstallRwDynVbNullGuard();
