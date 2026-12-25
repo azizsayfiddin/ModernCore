@@ -786,18 +786,35 @@ void ConvertFromBgra8(D3DFORMAT dstFmt, const uint8_t *srcBgra, int srcPitch,
 	ConvertRowsFromBgra8(dstFmt, srcBgra, srcPitch, dst, dstPitch, w, 0u, h);
 }
 
+// Old drivers can fault inside D3D11CreateDevice instead of refusing the feature level (GeForce 315M, #316).
+static HRESULT CreateDeviceContained(IDXGIAdapter1 *ad, UINT flags, const D3D_FEATURE_LEVEL *levels, UINT levelCount,
+                                     ID3D11Device **outDev, ID3D11DeviceContext **outCtx, D3D_FEATURE_LEVEL *outFl,
+                                     bool &faulted)
+{
+	__try {
+		return D3D11CreateDevice(ad, ad ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+		                         nullptr, flags, levels, levelCount, D3D11_SDK_VERSION, outDev, outFl, outCtx);
+	} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+		faulted = true;
+	}
+	*outDev = nullptr;
+	*outCtx = nullptr;
+	return DXGI_ERROR_UNSUPPORTED;
+}
+
 HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Device **outDev,
                                   ID3D11DeviceContext **outCtx, D3D_FEATURE_LEVEL *outFl)
 {
 	if (!EnsureDelayLoadDll(L"d3d11.dll")) return E_FAIL;
 	static constexpr D3D_FEATURE_LEVEL kLevels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+	// The interrupted call may still hold runtime locks, so no path may call it again.
+	bool faulted = false;
 	auto tryCreateOnAdapter = [&](IDXGIAdapter1 *ad) -> HRESULT {
-		HRESULT r = D3D11CreateDevice(ad, ad ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
-		                              nullptr, flags, kLevels, 2, D3D11_SDK_VERSION, outDev, outFl, outCtx);
-		if (FAILED(r)) {
-			r = D3D11CreateDevice(ad, ad ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
-			                      nullptr, flags, &kLevels[1], 1, D3D11_SDK_VERSION, outDev, outFl, outCtx);
-		}
+		HRESULT r = CreateDeviceContained(ad, flags, kLevels, 2, outDev, outCtx, outFl, faulted);
+		if (FAILED(r) && !faulted)
+			r = CreateDeviceContained(ad, flags, &kLevels[1], 1, outDev, outCtx, outFl, faulted);
+		if (faulted)
+			LogWarn("D3D11CreateDevice faulted inside the graphics driver -> staying on native D3D9");
 		return r;
 	};
 
@@ -816,7 +833,7 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 				                  ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || desc.VendorId == 0x1414u);
 				if (!isSw) {
 					lastHr = tryCreateOnAdapter(ad);
-					if (SUCCEEDED(lastHr) && *outDev && *outCtx) {
+					if (faulted || (SUCCEEDED(lastHr) && *outDev && *outCtx)) {
 						ad->Release(); fac6->Release();
 						return lastHr;
 					}
@@ -847,13 +864,13 @@ HRESULT CreateHighPerfD3D11Device(IDXGIFactory1 *factory, UINT flags, ID3D11Devi
 		});
 		bool created = false;
 		for (const auto &c : cands) {
-			if (!created) {
+			if (!created && !faulted) {
 				lastHr = tryCreateOnAdapter(c.ad);
 				if (SUCCEEDED(lastHr) && *outDev && *outCtx) created = true;
 			}
 			c.ad->Release();
 		}
-		if (created) return lastHr;
+		if (created || faulted) return lastHr;
 	}
 
 	// 3) Final fallback: default adapter.
