@@ -43,14 +43,14 @@ int64_t ReadbackQpc()
 // The state a driver reset is usually blamed on. The adapter still answers after its device is gone.
 void LogLoadBeforeDeviceLoss(ID3D11Device *device)
 {
-	const GpuMemorySample mem = QueryGpuMemory(device);
+	const GpuMemoryMb mem = QueryGpuMemory(device);
 	const uint32_t now = GetTickCount();
 	const auto last = g_recentLoad.Sum(now, 2u), window = g_recentLoad.Sum(now, 6u);
 	LogInfo("DEVICE_LOSS_LOAD: last 1-2s creates=%u(%.1fms) rb=%u worstTick=%ums | last 5-6s creates=%u(%.1fms) rb=%u worstTick=%ums | "
 	        "VA=%uMB gpuLocal=%u/%uMB gpuShared=%u/%uMB",
 	        last.creates, last.createUs / 1000.0, last.readbacks, last.worstTickMs,
 	        window.creates, window.createUs / 1000.0, window.readbacks, window.worstTickMs, SentinelQueryFreeVaMB(),
-	        mem.localUsedMb, mem.localBudgetMb, mem.sharedUsedMb, mem.sharedBudgetMb);
+	        mem.localUsed, mem.localBudget, mem.sharedUsed, mem.sharedBudget);
 }
 
 } // namespace

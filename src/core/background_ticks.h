@@ -14,9 +14,16 @@ public:
 
 	struct Event {
 		bool     logGap = false, returned = false;
-		float    awayMs = 0.0f, worstGapMs = 0.0f;
+		double   awayMs = 0.0;
+		float    worstGapMs = 0.0f;
 		uint32_t ticks = 0u, gaps = 0u;
 	};
+
+	void Reset()
+	{
+		m_away = false;
+		m_state = {};
+	}
 
 	// gapMs is the time since the previous tick.
 	Event Advance(bool focused, float gapMs)

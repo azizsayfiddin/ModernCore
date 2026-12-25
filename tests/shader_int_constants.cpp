@@ -14,7 +14,6 @@
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "winhttp.lib")
 #include "gfx/d3d11_device9.h"
-#include "gfx/d3d11_device9.h"
 #include <cstdio>
 #include <cstring>
 #include <utility>

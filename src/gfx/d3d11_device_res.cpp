@@ -3,6 +3,7 @@
 #include "d3d11_formats.h"
 #include "d3d11_shaders.h"
 #include "front_buffer.h"
+#include "../core/config.h"
 #include "../core/debug_activity.h"
 #include "../core/debug_diag.h"
 #include "../core/raster_read.h"
@@ -1415,16 +1416,18 @@ bool ProxyD3D11Device9::ReadbackSurfaceToCpu(D11Surface9 *surf, const char *reas
 		const auto phases = rageId ? stamps.SplitSubmit(start.QuadPart, finish.QuadPart) : ReadbackPhaseTicks{};
 		m_dbgReads.Record(frame, start.QuadPart, finish.QuadPart, stamps, ReadbackKind::Surface, ok, path, w, h, phases);
 		if (phases.valid) DebugSessionRecordReadbackPhases(rageId, frame, submittedSeq, w, h, ok, phases);
-		LARGE_INTEGER freq{};
-		QueryPerformanceFrequency(&freq);
-		const double ms = static_cast<double>(finish.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+		static LARGE_INTEGER s_qpcFreq{};
+		if (s_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&s_qpcFreq);
 		static SlowReadbackLog s_slowReads;
-		if (s_slowReads.Take(ms, GetTickCount())) {
-			char caller[256];
-			FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
-			LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u caller=%s", ms, reason ? reason : "?", w, h,
-			        static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path),
-			        static_cast<unsigned long long>(frame), s_slowReads.Slow(), caller);
+		if (g_cfg.logEnabled && s_qpcFreq.QuadPart > 0) {
+			const double ms = static_cast<double>(finish.QuadPart - start.QuadPart) * 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+			if (s_slowReads.Take(ms, GetTickCount())) {
+				char caller[256];
+				FormatExternalCaller(caller, sizeof(caller), _AddressOfReturnAddress());
+				LogInfo("SLOW_READBACK: %.1fms [%s] %ux%u fmt=0x%X pool=%u path=%u frame=%llu slow=%u caller=%s", ms, reason ? reason : "?", w, h,
+				        static_cast<unsigned>(surf->Desc().Format), static_cast<unsigned>(surf->Desc().Pool), static_cast<unsigned>(path),
+				        static_cast<unsigned long long>(frame), s_slowReads.Slow(), caller);
+			}
 		}
 	}
 	if (ok && convertReadback) {

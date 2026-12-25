@@ -1185,7 +1185,8 @@ static bool RestoreFromCpu(ID3D11DeviceContext *ctx, ID3D11Texture2D *tex, UINT 
 	RawByteBuf saved;
 	const uint8_t *src = s.CpuBuf().data();
 	if (s.CpuBuf().empty()) {
-		if (!s.Backup().Valid() || !saved.allocate(s.Backup().size, false) ||
+		const uint32_t savedBytes = TextureBackupSize(s.Backup());
+		if (!savedBytes || !saved.allocate(savedBytes, false) ||
 		    !LoadTextureBackup(s.Backup(), saved.data(), saved.size())) return false;
 		src = saved.data();
 	}

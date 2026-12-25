@@ -2,7 +2,6 @@
 #pragma once
 
 #include "config.h"
-#include <iterator>
 #include <stdio.h>
 
 namespace mc {

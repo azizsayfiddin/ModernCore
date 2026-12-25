@@ -58,6 +58,8 @@ mc::gfx::ProxyD3D11Device9 *g_activeDev  = nullptr;
 DWORD                       g_lastStatMs = 0;
 DWORD                       g_lastTelMs  = 0;
 mc::SimTickWindow           g_simWindow{}; // [SimThread]
+mc::BackgroundTicks         g_background{}; // [SimThread]
+mc::SimPhaseAverage         g_simPhases{}; // [SimThread]
 
 bool ProvideLiveView1000Hz(D3DMATRIX &outView, float &outSubTickAlpha, float &outProjScale, float &outRadarDYaw, int64_t nowQpc, uint64_t frameId)
 {
@@ -131,28 +133,35 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	mc::ui::TickOverlayController();
 
 	static LARGE_INTEGER s_qpcFreq{};
+	static double s_qpcToMs = 0.0;
+	static double s_qpcToUs = 0.0;
 	static float s_maxSimGapMs = 0.0f;
 	static DWORD s_lastSimSpikeLogMs = 0;
-	if (s_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&s_qpcFreq);
+	if (s_qpcFreq.QuadPart == 0) {
+		QueryPerformanceFrequency(&s_qpcFreq);
+		if (s_qpcFreq.QuadPart > 0) {
+			s_qpcToMs = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+			s_qpcToUs = 1000000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+		}
+	}
 	const DWORD now = GetTickCount();
 	const bool focused = g_activeDev && g_activeDev->LastFocused();
 	const auto prevStartQpc = g_simWindow.lastQpc;
 	const auto tick = g_simWindow.Advance(mc::Diag(), presentStartQpc, s_qpcFreq.QuadPart, focused);
-	mc::g_recentLoad.Add(now, tick.texCrCnt, static_cast<uint32_t>(tick.texCrQpc * 1000000ull / static_cast<uint64_t>(s_qpcFreq.QuadPart)),
-	                     tick.readbacks, static_cast<uint32_t>(tick.gapMs));
+	const uint32_t createUs = tick.texCrQpc ? static_cast<uint32_t>(static_cast<double>(tick.texCrQpc) * s_qpcToUs) : 0u;
+	mc::g_recentLoad.Add(now, tick.texCrCnt, createUs, tick.readbacks, static_cast<uint32_t>(tick.gapMs));
 	if (tick.longGap && (tick.wasFocused || focused)) {
 		const auto progress = mc::g_stallProgress.Sample(now);
 		mc::LogInfo("SIM_GAP: dt=%.1fms frame=%llu focus=%d->%d has3D=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d",
 		            tick.gapMs, static_cast<unsigned long long>(frameId), tick.wasFocused, focused, has3DView,
 		            progress.renderAge, progress.attemptAge, progress.acceptedAge, progress.acceptedFrame, progress.replay);
 	}
-	static mc::BackgroundTicks s_background;
-	const auto away = s_background.Advance(focused, tick.gapMs);
-	if (away.logGap)
+	const auto away = g_background.Advance(focused, tick.gapMs);
+	if (away.logGap && !away.returned)
 		mc::LogInfo("BG_GAP: dt=%.1fms frame=%llu awayFor=%.1fs gaps=%u", tick.gapMs, static_cast<unsigned long long>(frameId),
-		            away.awayMs / 1000.0f, away.gaps);
-	if (away.returned && away.awayMs >= 1000.0f)
-		mc::LogInfo("BG_RETURN: away=%.1fs ticks=%u avg=%.1fHz worstGap=%.1fms gaps500=%u", away.awayMs / 1000.0f, away.ticks,
+		            away.awayMs / 1000.0, away.gaps);
+	if (away.returned && (away.gaps > 0u || away.awayMs >= 5000.0))
+		mc::LogInfo("BG_RETURN: away=%.1fs ticks=%u avg=%.1fHz worstGap=%.1fms gaps500=%u", away.awayMs / 1000.0, away.ticks,
 		            static_cast<double>(away.ticks) * 1000.0 / away.awayMs, away.worstGapMs, away.gaps);
 	const bool manual = mc::g_manualTrace.load(std::memory_order_relaxed);
 	if (manual && (!tick.ShouldProfile(focused) || !g_activeDev)) mc::g_tickTimers = {};
@@ -262,18 +271,17 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			}
 		}
 	}
-	static mc::SimPhaseAverage s_simPhases;
-	if (tick.active && has3DView) {
+	if (g_activeDev && tick.active && has3DView) {
 		int64_t prevEnd = 0, begin = 0, end = 0;
 		float waitSlot = 0.0f;
 		g_activeDev->GetDebugSimPhaseQpc(prevEnd, begin, end, waitSlot);
 		if (prevEnd >= prevStartQpc && prevEnd <= begin && begin <= end && end <= presentStartQpc) {
-			const double msPerTick = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
-			const float pace = loop.LastPaceMs(), beforeScene = static_cast<float>(static_cast<double>(begin - prevEnd) * msPerTick);
-			s_simPhases.Add({ tick.gapMs, beforeScene > pace ? beforeScene - pace : 0.0f,
-			                  static_cast<float>(static_cast<double>(end - begin) * msPerTick),
-			                  static_cast<float>(static_cast<double>(presentStartQpc - end) * msPerTick),
-			                  static_cast<float>(static_cast<double>(tick.presQpc) * msPerTick), pace });
+			const float pace = loop.LastPaceMs(), beforeScene = static_cast<float>(static_cast<double>(begin - prevEnd) * s_qpcToMs);
+			g_simPhases.Add({ tick.gapMs, beforeScene > pace ? beforeScene - pace : 0.0f,
+			                  static_cast<float>(static_cast<double>(end - begin) * s_qpcToMs),
+			                  static_cast<float>(static_cast<double>(presentStartQpc - end) * s_qpcToMs),
+			                  static_cast<float>(static_cast<double>(tick.presQpc) * s_qpcToMs), pace, waitSlot },
+			                loop.FullTickTargetHz());
 		}
 	}
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {
@@ -295,17 +303,19 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	}
 	const DWORD dtMs = now - g_lastStatMs;
 	if (dtMs >= 5000u && g_activeDev) {
-		static mc::GpuMemoryLog s_gpuMemory;
-		const auto gpuMem = g_activeDev->GpuMemory();
-		if (s_gpuMemory.Take(gpuMem))
-			mc::LogInfo("GPU_MEM: local=%u/%uMB shared=%u/%uMB over=%d", gpuMem.localUsed, gpuMem.localBudget,
-			            gpuMem.sharedUsed, gpuMem.sharedBudget, gpuMem.Over() ? 1 : 0);
+		if (mc::g_cfg.logEnabled) {
+			static mc::GpuMemoryLog s_gpuMemory;
+			const auto gpuMem = g_activeDev->GpuMemory();
+			if (s_gpuMemory.Take(gpuMem))
+				mc::LogInfo("GPU_MEM: local=%u/%uMB shared=%u/%uMB over=%d", gpuMem.localUsed, gpuMem.localBudget,
+				            gpuMem.sharedUsed, gpuMem.sharedBudget, gpuMem.Over() ? 1 : 0);
+		}
 		g_lastStatMs = now;
 		mc::SimPhaseAverage::Phases avg{};
 		float avgHz = 0.0f;
-		if (s_simPhases.Take(loop.FullTickTargetHz(), now, avg, avgHz))
-			mc::LogInfo("SIM_SLOW: %.1fHz of %u, average tick=%.2fms game=%.2f scene=%.2f end2pre=%.2f pres=%.2f pace=%.2f pedTick=%u",
-			            avgHz, loop.FullTickTargetHz(), avg.tick, avg.game, avg.scene, avg.endToPresent, avg.present, avg.pace,
+		if (g_simPhases.Take(loop.FullTickTargetHz(), now, avg, avgHz))
+			mc::LogInfo("SIM_SLOW: %.1fHz of %u, average tick=%.2fms game=%.2f scene=%.2f end2pre=%.2f pres=%.2f waitSlot=%.2f pace=%.2f pedTick=%u",
+			            avgHz, loop.FullTickTargetHz(), avg.tick, avg.game, avg.scene, avg.endToPresent, avg.present, avg.waitSlot, avg.pace,
 			            mc::g_cfg.pedTickHz);
 		const double secs = static_cast<double>(dtMs) / 1000.0;
 		const uint32_t replays  = g_activeDev->TakeReplayCount();
@@ -428,6 +438,8 @@ void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
 	g_activeDev  = dev;
 	g_simWindow = {};
+	g_background.Reset();
+	g_simPhases.Reset();
 	g_lastStatMs = GetTickCount();
 	g_lastTelMs  = 0;
 	mc::IssueReportUploadPendingCrashAsync();

@@ -27,9 +27,10 @@ public:
 			b.worstTickMs.store(0u, std::memory_order_relaxed);
 			b.second.store(second, std::memory_order_release);
 		}
-		b.creates.fetch_add(creates, std::memory_order_relaxed);
-		b.createUs.fetch_add(createUs, std::memory_order_relaxed);
-		b.readbacks.fetch_add(readbacks, std::memory_order_relaxed);
+		// Single-writer (SimThread): avoid 3x lock xadd per tick on steady-state frames.
+		if (creates)   b.creates.store(b.creates.load(std::memory_order_relaxed) + creates, std::memory_order_relaxed);
+		if (createUs)  b.createUs.store(b.createUs.load(std::memory_order_relaxed) + createUs, std::memory_order_relaxed);
+		if (readbacks) b.readbacks.store(b.readbacks.load(std::memory_order_relaxed) + readbacks, std::memory_order_relaxed);
 		if (tickMs > b.worstTickMs.load(std::memory_order_relaxed)) b.worstTickMs.store(tickMs, std::memory_order_relaxed);
 	}
 

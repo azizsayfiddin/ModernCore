@@ -131,6 +131,33 @@ DWORD PixelAt(ID3D11Device *warp, IDirect3DTexture9 *tex, UINT x, UINT y)
 	return pixel;
 }
 
+ID3D11Device *CreateMatchingD3D11Device(IDirect3D9Ex *d3d9ex)
+{
+	LUID luid{};
+	if (!d3d9ex || FAILED(d3d9ex->GetAdapterLUID(0, &luid))) return nullptr;
+	IDXGIFactory1 *fac = nullptr;
+	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac))) || !fac) return nullptr;
+	IDXGIAdapter1 *matched = nullptr;
+	for (UINT i = 0;; ++i) {
+		IDXGIAdapter1 *adp = nullptr;
+		if (fac->EnumAdapters1(i, &adp) == DXGI_ERROR_NOT_FOUND || !adp) break;
+		DXGI_ADAPTER_DESC1 desc{};
+		if (SUCCEEDED(adp->GetDesc1(&desc)) &&
+		    desc.AdapterLuid.LowPart == luid.LowPart && desc.AdapterLuid.HighPart == luid.HighPart) {
+			matched = adp;
+			break;
+		}
+		adp->Release();
+	}
+	fac->Release();
+	if (!matched) return nullptr;
+	ID3D11Device *d11 = nullptr;
+	const HRESULT hr = D3D11CreateDevice(matched, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+	                                     D3D11_SDK_VERSION, &d11, nullptr, nullptr);
+	matched->Release();
+	return SUCCEEDED(hr) ? d11 : nullptr;
+}
+
 void TestBrowser(Device *dev, ID3D11Device *warp)
 {
 	Browser browser;
@@ -138,6 +165,10 @@ void TestBrowser(Device *dev, ID3D11Device *warp)
 		std::printf("SKIP no Direct3D 9Ex device\n");
 		return;
 	}
+	// Match D3D11 adapter LUID to D3D9Ex HAL adapter so KMT OpenSharedResource works on hardware GPUs too.
+	ID3D11Device *matched = CreateMatchingD3D11Device(browser.d3d);
+	ID3D11Device *active = matched ? matched : warp;
+	if (matched) Attach(Fixture{}, *dev, matched);
 	auto open = [&](UINT w, UINT h, HANDLE handle, HRESULT &hr) -> IDirect3DTexture9 * {
 		IDirect3DTexture9 *tex = nullptr;
 		hr = dev->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &tex, &handle);
@@ -147,36 +178,47 @@ void TestBrowser(Device *dev, ID3D11Device *warp)
 	HANDLE first = nullptr, second = nullptr;
 	IDirect3DTexture9 *source = browser.Create(32, 16, first);
 	Check(source && first, "D3D9Ex creates a shared texture");
-	if (!source || !first) return;
-	const RECT left{ 0, 0, 16, 16 };
-	browser.Fill(source, nullptr, 0xFF123456u);
-	browser.Fill(source, &left, 0x80ABCDEFu);
-	IDirect3DTexture9 *opened = open(32, 16, first, hr);
-	Check(SUCCEEDED(hr) && opened, "the proxy opens it");
-	if (FAILED(hr) || !opened) return;
-	Check(PixelAt(warp, opened, 3, 3) == 0x80ABCDEFu && PixelAt(warp, opened, 20, 9) == 0xFF123456u, "with the pixels D3D9Ex drew");
-	browser.Fill(source, nullptr, 0xFF00FF00u);
-	Check(PixelAt(warp, opened, 3, 3) == 0xFF00FF00u, "and sees what is drawn later");
+	if (source && first) {
+		const RECT left{ 0, 0, 16, 16 };
+		browser.Fill(source, nullptr, 0xFF123456u);
+		browser.Fill(source, &left, 0x80ABCDEFu);
+		IDirect3DTexture9 *opened = open(32, 16, first, hr);
+		Check(SUCCEEDED(hr) && opened, "the proxy opens it");
+		if (SUCCEEDED(hr) && opened) {
+			Check(PixelAt(active, opened, 3, 3) == 0x80ABCDEFu && PixelAt(active, opened, 20, 9) == 0xFF123456u, "with the pixels D3D9Ex drew");
+			browser.Fill(source, nullptr, 0xFF00FF00u);
+			Check(PixelAt(active, opened, 3, 3) == 0xFF00FF00u, "and sees what is drawn later");
 
-	// The browser is resized: a new texture and a new handle, then the old texture goes away.
-	IDirect3DTexture9 *resized = browser.Create(64, 48, second);
-	Check(resized && second && second != first, "a resize gives another handle");
-	if (!resized || !second) return;
-	browser.Fill(resized, nullptr, 0xFF445566u);
-	opened->Release();
-	source->Release();
-	const HANDLE dead = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x7ffffffcu));
-	IDirect3DTexture9 *failed = open(32, 16, dead, hr);
-	Check(hr == D3DERR_INVALIDCALL && !failed, "a dead handle gives an error and no texture");
-	opened = open(64, 48, second, hr);
-	Check(SUCCEEDED(hr) && opened, "the caller recovers with the new handle");
-	if (SUCCEEDED(hr) && opened) {
-		D3DSURFACE_DESC desc{};
-		opened->GetLevelDesc(0, &desc);
-		Check(desc.Width == 64 && desc.Height == 48 && PixelAt(warp, opened, 60, 40) == 0xFF445566u, "with its size and pixels");
-		opened->Release();
+			// The browser is resized: a new texture and a new handle, then the old texture goes away.
+			IDirect3DTexture9 *resized = browser.Create(64, 48, second);
+			Check(resized && second && second != first, "a resize gives another handle");
+			if (resized && second) {
+				browser.Fill(resized, nullptr, 0xFF445566u);
+				opened->Release();
+				source->Release();
+				source = nullptr;
+				const HANDLE dead = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x7ffffffcu));
+				IDirect3DTexture9 *failed = open(32, 16, dead, hr);
+				Check(hr == D3DERR_INVALIDCALL && !failed, "a dead handle gives an error and no texture");
+				opened = open(64, 48, second, hr);
+				Check(SUCCEEDED(hr) && opened, "the caller recovers with the new handle");
+				if (SUCCEEDED(hr) && opened) {
+					D3DSURFACE_DESC desc{};
+					opened->GetLevelDesc(0, &desc);
+					Check(desc.Width == 64 && desc.Height == 48 && PixelAt(active, opened, 60, 40) == 0xFF445566u, "with its size and pixels");
+					opened->Release();
+				}
+				resized->Release();
+			} else {
+				opened->Release();
+			}
+		}
+		if (source) source->Release();
 	}
-	resized->Release();
+	if (matched) {
+		Attach(Fixture{}, *dev, warp);
+		matched->Release();
+	}
 }
 }
 

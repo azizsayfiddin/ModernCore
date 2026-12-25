@@ -153,6 +153,15 @@ bool StoreTextureBackup(TextureBackup &backup, const void *data, size_t bytes)
 	return ok;
 }
 
+uint32_t TextureBackupSize(const TextureBackup &backup)
+{
+	if (!g_everStored.load(std::memory_order_acquire)) return 0u;
+	AcquireSRWLockShared(&g_lock);
+	const uint32_t bytes = backup.Valid() ? backup.size : 0u;
+	ReleaseSRWLockShared(&g_lock);
+	return bytes;
+}
+
 bool LoadTextureBackup(const TextureBackup &backup, void *out, size_t bytes)
 {
 	if (!out) return false;

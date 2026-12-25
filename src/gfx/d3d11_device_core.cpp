@@ -922,6 +922,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::Present(CONST RECT *pSrc, CONST REC
 	                   !s_started.exchange(true, std::memory_order_relaxed) && StartupDiagnosticsEnabled();
 	if (trace) LogInfo("DIAG: first Present entered detour=%d", m_detourPresent != nullptr);
 	static thread_local bool t_inPresent = false;
+	if (!t_inPresent) m_dbgPresentHookQpc = {};
 	if (m_detourPresent && !t_inPresent) {
 		void *target = nullptr;
 		if (!IsExternalCaptureD3D9Detour(m_detourPresent)) {
