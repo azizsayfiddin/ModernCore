@@ -11,7 +11,9 @@ using FullLogSink = void (*)(const char *fmt, va_list args);
 
 // [Atomic: SimThread->Any] Null unless FullLog=1. Inline, so code that only logs does not need the writer.
 inline std::atomic<FullLogSink> g_fullLogSink{ nullptr };
-inline std::atomic<void (*)()>  g_fullLogFlush{ nullptr };
+inline std::atomic<FullLogSink> g_fullLogTrySink{ nullptr };
+inline std::atomic<void (*)(bool)> g_fullLogFlush{ nullptr };
+inline std::atomic<bool>        g_fullLogAppendsMain{ false };
 
 inline bool FullLogOn() { return g_fullLogSink.load(std::memory_order_relaxed) != nullptr; }
 
@@ -27,17 +29,29 @@ inline void FullLog(const char *fmt, ...)
 	va_end(args);
 }
 
-// Crash and exit paths, where the writer thread may never run again.
-inline void FullLogFlushNow()
+// Non-blocking variant for lock-free paths (e.g. RecordLifecycle): drops the line if the fill lock is busy.
+inline void FullLogTry(const char *fmt, ...)
 {
-	if (const auto flush = g_fullLogFlush.load(std::memory_order_acquire)) flush();
+	const FullLogSink sink = g_fullLogTrySink.load(std::memory_order_acquire);
+	if (!sink) return;
+	va_list args;
+	va_start(args, fmt);
+	sink(fmt, args);
+	va_end(args);
 }
 
-// DLL_PROCESS_DETACH: the other threads are already gone and one of them may still own a lock, so stop taking lines first.
+// Crash and exit paths, where the writer thread may never run again.
+inline void FullLogFlushNow(bool allowWait = true)
+{
+	if (const auto flush = g_fullLogFlush.load(std::memory_order_acquire)) flush(allowWait);
+}
+
+// DLL_PROCESS_DETACH: never Sleep under OS Loader Lock; stop taking lines and try a single non-blocking flush.
 inline void FullLogProcessExit()
 {
 	g_fullLogSink.store(nullptr, std::memory_order_release);
-	FullLogFlushNow();
+	g_fullLogTrySink.store(nullptr, std::memory_order_release);
+	FullLogFlushNow(false);
 }
 
 // Names the window messages worth a line, null for the rest. Key and character messages must stay out.
@@ -73,8 +87,9 @@ inline void FullLogWindowMessage(uint32_t msg, uintptr_t wParam, intptr_t lParam
 
 inline constexpr uint64_t kFullLogMaxBytes = 256ull * 1024ull * 1024ull;
 
-// Two files at most: a full one is renamed to *_old.log and the previous old one is replaced.
-bool StartFullLog(const wchar_t *path, uint64_t maxBytes = kFullLogMaxBytes);
+// Single-file append mode (appendOnly=true) appends directly to ModernCore.log without creating extra files;
+// rotating mode (appendOnly=false) keeps at most two files (*_old.log).
+bool StartFullLog(const wchar_t *path, uint64_t maxBytes = kFullLogMaxBytes, bool appendOnly = false);
 void StopFullLog(bool wait);
 // [SimThread] Follows g_cfg.fullLog, so the INI, the chat command and a settings reset all work.
 void SyncFullLog();

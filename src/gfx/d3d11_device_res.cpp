@@ -24,9 +24,10 @@ namespace {
 
 unsigned long long FullLogElapsedUs(int64_t start, int64_t finish)
 {
-	LARGE_INTEGER freq{};
-	QueryPerformanceFrequency(&freq);
-	return finish > start ? static_cast<unsigned long long>((finish - start) * 1000000ll / freq.QuadPart) : 0ull;
+	static LARGE_INTEGER s_freq{};
+	if (s_freq.QuadPart == 0) QueryPerformanceFrequency(&s_freq);
+	return (finish > start && s_freq.QuadPart > 0)
+		? static_cast<unsigned long long>((finish - start) * 1000000ll / s_freq.QuadPart) : 0ull;
 }
 
 UINT ComputeMipLevels(UINT w, UINT h, UINT req)

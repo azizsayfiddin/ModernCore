@@ -45,7 +45,7 @@ struct Config {
 	uint32_t autoDumpFrame        = 0;     // optional INI developer key: auto-trigger 1-frame dump at frame N
 	bool     logEnabled           = true;
 	bool     startupDiagnostics   = false;
-	bool     fullLog              = false; // Every tick, frame, resource and window event in ModernCore_full.log (/mc log)
+	bool     fullLog              = false; // Every tick, frame, resource and window event appended to ModernCore.log (/mc log)
 	bool     telemetry            = true;  // Anonymous crashes, FPS & 3-min background diagnostics (0 = completely off)
 	uint8_t  language             = 0u;    // 0 = Russian (default), 1 = English, 2 = Chinese
 };

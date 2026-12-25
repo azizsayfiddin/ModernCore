@@ -80,7 +80,8 @@ void WriteLine(const char *level, const char *fmt, va_list args)
 			FlushFileBuffers(g_logFile);
 	}
 	ReleaseSRWLockExclusive(&g_logLock);
-	FullLog("[%s] %s", level, msg);
+	if (!g_fullLogAppendsMain.load(std::memory_order_relaxed))
+		FullLog("[%s] %s", level, msg);
 }
 
 
@@ -289,9 +290,6 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	CrashBuffer &buffer = reportable ? s_report : s_local;
 	if (buffer.written.exchange(true, std::memory_order_relaxed))
 		return;
-	FullLog("CRASH code=0x%08X at 0x%08X, details in ModernCore.log", static_cast<unsigned>(code),
-	        static_cast<unsigned>(reinterpret_cast<uintptr_t>(exception.ExceptionAddress)));
-	FullLogFlushNow();
 
 	const wchar_t *logW = LogPathW();
 	HANDLE hf = (logW && logW[0] != L'\0')
@@ -334,6 +332,9 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		WriteLifecycleRing(files);
 		if (files.pending != INVALID_HANDLE_VALUE) CloseHandle(files.pending);
 		CloseHandle(hf);
+
+		// Best-effort flush of FullLog buffer AFTER primary crash dump is safely on disk (skip on stack overflow).
+		if (code != EXCEPTION_STACK_OVERFLOW) FullLogFlushNow(false);
 
 		// Best-effort immediate upload on a fresh thread (1 MB clean stack, safe even on 0xC00000FD).
 		if (reportable) IssueReportNotifyCrashImmediate(buffer.summary);
@@ -597,7 +598,7 @@ void RecordLifecycle(LifecycleEvent ev, uint32_t data0, uint32_t data1)
 	e.ev     = ev;
 	e.d0     = data0;
 	e.d1     = data1;
-	FullLog("EVENT %s %u %u", EventName(ev), data0, data1);
+	FullLogTry("EVENT %s %u %u", EventName(ev), data0, data1);
 }
 
 void InstallPassiveCrashObserver()

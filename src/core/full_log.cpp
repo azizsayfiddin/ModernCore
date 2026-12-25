@@ -31,8 +31,9 @@ HANDLE            g_wake    = nullptr;
 std::atomic<bool> g_stop{ false };
 std::wstring      g_path, g_oldPath;
 uint64_t          g_written = 0u, g_maxBytes = kFullLogMaxBytes;
+bool              g_appendOnly = false;
 
-void Sink(const char *fmt, va_list args)
+void SinkImpl(const char *fmt, va_list args, bool nonBlocking)
 {
 	char line[1400];
 	SYSTEMTIME st{};
@@ -45,8 +46,12 @@ void Sink(const char *fmt, va_list args)
 	line[size++] = '\r';
 	line[size++] = '\n';
 	bool wake = false;
-	AcquireSRWLockExclusive(&g_fillLock);
-	if (g_fillSize + size > kBufferBytes) {
+	if (nonBlocking) {
+		if (!TryAcquireSRWLockExclusive(&g_fillLock)) return;
+	} else {
+		AcquireSRWLockExclusive(&g_fillLock);
+	}
+	if (!g_fill || g_fillSize + size > kBufferBytes) {
 		++g_dropped;
 	} else {
 		const size_t before = g_fillSize;
@@ -58,6 +63,9 @@ void Sink(const char *fmt, va_list args)
 	if (wake) SetEvent(g_wake);
 }
 
+void Sink(const char *fmt, va_list args)    { SinkImpl(fmt, args, false); }
+void TrySink(const char *fmt, va_list args) { SinkImpl(fmt, args, true); }
+
 bool WriteBytes(const char *data, size_t size)
 {
 	DWORD written = 0;
@@ -68,9 +76,10 @@ bool WriteBytes(const char *data, size_t size)
 
 bool OpenLocked()
 {
-	MoveFileExW(g_path.c_str(), g_oldPath.c_str(), MOVEFILE_REPLACE_EXISTING);
-	g_file    = CreateFileW(g_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-	                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (!g_appendOnly)
+		MoveFileExW(g_path.c_str(), g_oldPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+	g_file = CreateFileW(g_path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+	                     g_appendOnly ? OPEN_ALWAYS : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	g_written = 0u;
 	return g_file != INVALID_HANDLE_VALUE;
 }
@@ -99,23 +108,29 @@ bool Drain(bool &rotated)
 		ok = n > 0 && WriteBytes(note, static_cast<size_t>(n));
 	}
 	if (ok && g_written >= g_maxBytes) {
-		CloseLocked();
-		ok = rotated = OpenLocked();
+		if (g_appendOnly) {
+			static constexpr char kLimit[] = "=== FullLog size limit reached, stopped ===\r\n";
+			WriteBytes(kLimit, sizeof(kLimit) - 1u);
+			ok = false;
+		} else {
+			CloseLocked();
+			ok = rotated = OpenLocked();
+		}
 	}
 	ReleaseSRWLockExclusive(&g_ioLock);
 	return ok;
 }
 
-void FlushNow()
+void FlushNow(bool allowWait)
 {
-	// ExitProcess may have stopped the writer inside the lock, so never wait for long.
+	// ExitProcess (DllMain) passes allowWait=false so we never Sleep under OS Loader Lock.
 	int tries = 0;
 	while (!TryAcquireSRWLockExclusive(&g_ioLock)) {
-		if (++tries > 25) return;
+		if (!allowWait || ++tries > 25) return;
 		Sleep(2);
 	}
 	if (TryAcquireSRWLockExclusive(&g_fillLock)) {
-		if (g_fillSize) WriteBytes(g_fill, g_fillSize);
+		if (g_fill && g_fillSize) WriteBytes(g_fill, g_fillSize);
 		g_fillSize = 0u;
 		ReleaseSRWLockExclusive(&g_fillLock);
 	}
@@ -265,7 +280,7 @@ void CopyMainLog()
 DWORD WINAPI WriterThread(LPVOID module)
 {
 	Sampler sampler;
-	CopyMainLog();
+	if (!g_appendOnly) CopyMainLog();
 	sampler.System();
 	uint64_t nextSecond = 0u, nextSlow = 0u;
 	bool ok = true;
@@ -276,7 +291,7 @@ DWORD WINAPI WriterThread(LPVOID module)
 			sampler.Memory();
 		}
 		if (now >= nextSlow) {
-			nextSlow = now + 5000u;
+			nextSlow = now + 15000u;
 			sampler.Modules();
 			sampler.Ini();
 			sampler.LargestHole();
@@ -292,15 +307,22 @@ DWORD WINAPI WriterThread(LPVOID module)
 		if (ok) WaitForSingleObject(g_wake, 200u);
 	}
 	g_fullLogSink.store(nullptr, std::memory_order_release);
+	g_fullLogTrySink.store(nullptr, std::memory_order_release);
 	g_fullLogFlush.store(nullptr, std::memory_order_release);
+	g_fullLogAppendsMain.store(false, std::memory_order_release);
 	if (ok) {
 		bool rotated = false;
 		Drain(rotated);
-	} else {
+	} else if (!g_appendOnly || g_written < g_maxBytes) {
 		LogWarn("FullLog: writing failed (error %lu), stopped until it is switched on again", GetLastError());
 	}
 	AcquireSRWLockExclusive(&g_ioLock);
+	AcquireSRWLockExclusive(&g_fillLock);
 	CloseLocked();
+	delete[] g_fill;  g_fill = nullptr;
+	delete[] g_drain; g_drain = nullptr;
+	g_fillSize = 0u;
+	ReleaseSRWLockExclusive(&g_fillLock);
 	ReleaseSRWLockExclusive(&g_ioLock);
 	if (module) FreeLibraryAndExitThread(static_cast<HMODULE>(module), 0);
 	return 0;
@@ -308,34 +330,49 @@ DWORD WINAPI WriterThread(LPVOID module)
 
 } // namespace
 
-bool StartFullLog(const wchar_t *path, uint64_t maxBytes)
+bool StartFullLog(const wchar_t *path, uint64_t maxBytes, bool appendOnly)
 {
 	if (!path || !path[0]) return false;
 	StopFullLog(true);
 	if (g_thread) return false; // The last writer is still busy.
 	if (!g_wake) g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	if (!g_wake) return false;
-	g_path    = path;
-	g_oldPath = g_path;
+	g_path       = path;
+	g_appendOnly = appendOnly;
+	g_oldPath    = g_path;
 	const size_t dot = g_oldPath.rfind(L'.');
 	g_oldPath.insert(dot == std::wstring::npos ? g_oldPath.size() : dot, L"_old");
 	g_maxBytes = maxBytes;
 	if (!g_fill) g_fill = new (std::nothrow) char[kBufferBytes];
 	if (!g_drain) g_drain = new (std::nothrow) char[kBufferBytes];
-	if (!g_fill || !g_drain) return false;
+	if (!g_fill || !g_drain) {
+		delete[] g_fill;  g_fill = nullptr;
+		delete[] g_drain; g_drain = nullptr;
+		return false;
+	}
 	g_fillSize = 0u;
 	g_dropped  = 0u;
-	if (!OpenLocked()) return false;
+	if (!OpenLocked()) {
+		delete[] g_fill;  g_fill = nullptr;
+		delete[] g_drain; g_drain = nullptr;
+		return false;
+	}
 	g_stop.store(false, std::memory_order_release);
+	g_fullLogAppendsMain.store(appendOnly, std::memory_order_release);
 	g_fullLogFlush.store(&FlushNow, std::memory_order_release);
+	g_fullLogTrySink.store(&TrySink, std::memory_order_release);
 	g_fullLogSink.store(&Sink, std::memory_order_release);
 	HMODULE self = nullptr;
 	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&WriterThread), &self);
 	g_thread = CreateThread(nullptr, 0, WriterThread, self, 0, nullptr);
 	if (!g_thread) {
 		g_fullLogSink.store(nullptr, std::memory_order_release);
+		g_fullLogTrySink.store(nullptr, std::memory_order_release);
 		g_fullLogFlush.store(nullptr, std::memory_order_release);
+		g_fullLogAppendsMain.store(false, std::memory_order_release);
 		CloseLocked();
+		delete[] g_fill;  g_fill = nullptr;
+		delete[] g_drain; g_drain = nullptr;
 		if (self) FreeLibrary(self);
 		return false;
 	}
@@ -346,6 +383,7 @@ bool StartFullLog(const wchar_t *path, uint64_t maxBytes)
 void StopFullLog(bool wait)
 {
 	g_fullLogSink.store(nullptr, std::memory_order_release);
+	g_fullLogTrySink.store(nullptr, std::memory_order_release);
 	if (!g_thread) return;
 	g_stop.store(true, std::memory_order_release);
 	SetEvent(g_wake);
@@ -365,11 +403,11 @@ void SyncFullLog()
 		LogInfo("FullLog: off");
 		return;
 	}
-	std::wstring path = LogPathW() ? LogPathW() : L"";
-	const size_t dot = path.rfind(L'.');
-	if (dot != std::wstring::npos) path.insert(dot, L"_full");
-	if (StartFullLog(path.c_str())) LogInfo("FullLog: on, writing ModernCore_full.log (2 files of up to %llu MB)", kFullLogMaxBytes >> 20);
-	else LogWarn("FullLog: cannot start ModernCore_full.log (error %lu)", GetLastError());
+	const wchar_t *path = LogPathW();
+	if (path && path[0] && StartFullLog(path, kFullLogMaxBytes, /*appendOnly=*/true))
+		LogInfo("FullLog: on, appending detailed trace to ModernCore.log (up to %llu MB)", kFullLogMaxBytes >> 20);
+	else
+		LogWarn("FullLog: cannot start on ModernCore.log (error %lu)", GetLastError());
 }
 
 } // namespace mc

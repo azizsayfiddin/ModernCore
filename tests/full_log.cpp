@@ -131,6 +131,29 @@ int main()
 	CHECK(!mc::StartFullLog((base + L"\\missing\\x.log").c_str()));
 	CHECK(!mc::FullLogOn());
 
+	// Single-file append mode (used by /mc log on ModernCore.log): appends without creating _old,
+	// stops cleanly at maxBytes, and frees the 4 MB buffers on shutdown.
+	const std::wstring single = base + L"_single.log", singleOld = base + L"_single_old.log";
+	DeleteFileW(single.c_str());
+	DeleteFileW(singleOld.c_str());
+	std::ofstream(single.c_str(), std::ios::binary) << "existing boot banner\r\n";
+	CHECK(mc::StartFullLog(single.c_str(), 16384u, true));
+	CHECK(mc::g_fullLogAppendsMain.load());
+	mc::FullLogTry("lockfree lifecycle event");
+	for (int i = 0; i < 600 && mc::FullLogOn(); ++i) {
+		mc::FullLog("single-file payload line %04d padding padding padding padding", i);
+		if ((i & 31) == 31) Sleep(10);
+	}
+	mc::StopFullLog(true);
+	CHECK(!mc::g_fullLogAppendsMain.load());
+	CHECK(mc::g_fill == nullptr && mc::g_drain == nullptr);
+	CHECK(GetFileAttributesW(singleOld.c_str()) == INVALID_FILE_ATTRIBUTES);
+	const std::string singleText = Read(single);
+	CHECK(singleText.rfind("existing boot banner\r\n", 0) == 0);
+	CHECK(Count(singleText, "lockfree lifecycle event") == 1u);
+	CHECK(Count(singleText, "FullLog size limit reached") == 1u);
+	DeleteFileW(single.c_str());
+
 	DeleteFileW(path.c_str());
 	DeleteFileW(old.c_str());
 	DeleteFileW(ini.c_str());
