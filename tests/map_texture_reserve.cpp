@@ -202,13 +202,27 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	ok &= burst(a);
+	// #258: Verify DXT5 and A8R8G8B8 streaming textures are also prepared by MapTextureReserve.
+	IDirect3DTexture9 *dxt5A[8]{}, *dxt5B[8]{}, *bgraA[4]{}, *bgraB[4]{};
+	for (unsigned i = 0; i < 8; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(512, 512, 1, 0, D3DFMT_DXT5, D3DPOOL_MANAGED, &dxt5A[i], nullptr));
+	for (unsigned i = 0; i < 4; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(512, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &bgraA[i], nullptr));
 	reserve.EndFrame(false);
 	WaitForThreadpoolWorkCallbacks(reserve.*Work::value, FALSE);
 	const auto before = mc::Diag().simTexCrCnt;
 	ok &= burst(b);
+	for (unsigned i = 0; i < 8; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(512, 512, 1, 0, D3DFMT_DXT5, D3DPOOL_MANAGED, &dxt5B[i], nullptr));
+	for (unsigned i = 0; i < 4; ++i)
+		ok &= SUCCEEDED(dev->CreateTexture(512, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &bgraB[i], nullptr));
 	const auto sync = mc::Diag().simTexCrCnt - before;
-	std::printf("Arizona DXT1 repeated burst, game thread creations = %u / 24\n", sync);
-	ok &= reserve.Hits() == 24;
+	std::printf("Arizona DXT1+DXT5+BGRA8 repeated burst, game thread creations = %u / 36 (hits=%u)\n", sync, reserve.Hits());
+	ok &= reserve.Hits() == 36;
+	for (auto *t : dxt5A) if (t) t->Release();
+	for (auto *t : dxt5B) if (t) t->Release();
+	for (auto *t : bgraA) if (t) t->Release();
+	for (auto *t : bgraB) if (t) t->Release();
 	for (auto *left : a)
 		for (auto *right : b)
 			ok &= left && right && static_cast<D11Texture9 *>(left)->D3DTex() != static_cast<D11Texture9 *>(right)->D3DTex();
@@ -226,5 +240,5 @@ int main(int argc, char **argv)
 	ok &= TestReserveReassignment(warp, false);
 	ok &= TestReserveReassignment(warp, true);
 	warp->Release();
-	return ok && before == 24 && sync == 0 ? 0 : 1;
+	return ok && before == 36 && sync == 0 ? 0 : 1;
 }

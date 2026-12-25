@@ -1177,7 +1177,7 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 
 	const uint32_t cap = GetMaxFps();
 	const bool subtickDownsample = mc::IsSubtickDownsampleActiveFlag();
-	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (cap > 0u && g_cfg.simHz > cap)) ? g_cfg.simHz : 0u;
+	const uint32_t effCfgSimHz = ResolveEffectiveSimHz(g_cfg.simHz, cap, g_cfg.cameraInterp, SentinelEnv().hasAmazing);
 	uint32_t effSimHz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, cap, effSimHz, presentStride);
 	const bool lockStepDownsample = !subtickDownsample && (presentStride > 1u);
@@ -1190,9 +1190,12 @@ void D3D11Presenter::ExecutePresent(const WorkItem &wi)
 		m_cefPreemptStreak = 0u;
 	}
 	// Enable sub-tick interpolation only when True-3D Replay has headroom (skip when GPU-bound below SimHz to avoid alpha=1.35 snapbacks).
+	// Always evaluate UpdateGpuBoundNoReplay even when wantInterp is false (e.g. MaxFps <= SimHz on iGPUs/DXVK, #257)
+	// so m_gpuBoundState.active engages WaitForGpuPaceSlot(2) and caps input queue latency under GPU saturation.
 	const float curFps = m_measuredRenderFps.load(std::memory_order_relaxed);
+	const bool gpuBoundNoReplay = UpdateGpuBoundNoReplay(effCfgSimHz, cap, curFps);
 	const bool wantInterp = g_cfg.cameraInterp && !subtickDownsample && !lockStepDownsample &&
-	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz) && !UpdateGpuBoundNoReplay(effCfgSimHz, cap, curFps);
+	                        (effCfgSimHz > 0u) && (cap == 0u || cap > effCfgSimHz) && !gpuBoundNoReplay;
 	const auto work = ClassifyPresentWork(wi.isMinimized, wi.colorSrv != nullptr);
 	const bool visible = work == PresentWork::Visible;
 	const bool paceWithCap = visible &&

@@ -123,7 +123,7 @@ inline constexpr uint64_t ComputeTex2DPoolMaxBytes(uint32_t adapterVramMb, uint3
 {
 	if (freeVaMb > 0u && freeVaMb < critVaMb)
 		return 0ull;
-	if ((adapterVramMb > 0u && adapterVramMb <= 512u) || (freeVaMb > 0u && freeVaMb < softVaMb))
+	if ((adapterVramMb > 0u && adapterVramMb <= 1024u) || (freeVaMb > 0u && freeVaMb < softVaMb))
 		return 16ull * 1024ull * 1024ull;
 	return 128ull * 1024ull * 1024ull;
 }

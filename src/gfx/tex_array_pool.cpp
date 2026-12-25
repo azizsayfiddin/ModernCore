@@ -38,6 +38,8 @@ void TexArrayPool::Shutdown()
 	m_buckets.clear();
 	m_entrySlots.clear();
 	m_entryUsed = m_entryTombs = 0;
+	m_totalBytes = 0;
+	m_mipGenBytes = 0;
 	m_lastKey = 0; m_lastHandle = {};
 	m_dev = nullptr;
 	m_ctx = nullptr;
@@ -65,9 +67,13 @@ void TexArrayPool::TrimUnused(bool aggressive)
 		if (b.tex && (b.used == 0u || b.freeSlices.size() >= b.used)) {
 			if (b.srv) { b.srv->Release(); b.srv = nullptr; }
 			if (b.tex) { b.tex->Release(); b.tex = nullptr; }
+			if (m_totalBytes >= b.bytes) m_totalBytes -= b.bytes; else m_totalBytes = 0;
+			if (b.isMipGen) { if (m_mipGenBytes >= b.bytes) m_mipGenBytes -= b.bytes; else m_mipGenBytes = 0; }
 			b.capacity = 0u;
 			b.used = 0u;
 			b.emptySinceFrame = 0u;
+			b.bytes = 0u;
+			b.isMipGen = false;
 			b.freeSlices.clear();
 			++freedEmpty;
 		}
@@ -87,6 +93,8 @@ void TexArrayPool::TrimUnused(bool aggressive)
 		if (b.tex) { b.tex->Release(); b.tex = nullptr; }
 	}
 	m_buckets.clear();
+	m_totalBytes = 0;
+	m_mipGenBytes = 0;
 	++m_epoch;
 }
 
@@ -143,6 +151,7 @@ bool TexArrayPool::AllocBucket(Bucket &b)
 	b.tex      = newTex;
 	b.srv      = newSrv;
 	b.capacity = cap;
+	b.bytes    = EstimateBucketBytes(b.key.fmt, b.key.w, b.key.h, b.key.mips, cap);
 	QueryPerformanceCounter(&t1);
 	QueryPerformanceFrequency(&fq);
 	if (fq.QuadPart > 0) {
@@ -437,8 +446,10 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 	}
 
 	// Promote un-mipped 3D world textures (e.g. custom Evolve/server TXDs exported with levels=1)
-	// into full-mip BGRA8 buckets via 1-time GPU GenerateMips to eliminate corrugated ceiling moire & distant sparkle.
-	const bool wantMipGen = !m_compact && m_mipVs && m_mipPs && useMips == 1u && IsMipGenSize(td.Width, td.Height);
+	// into full-mip BGRA8 buckets via 1-time GPU GenerateMips, capped by kMaxMipGenBytes so heavy
+	// custom-asset servers (Arizona RP, #256) cannot balloon VRAM into gigabytes of uncompressed arrays.
+	const bool wantMipGen = !m_compact && m_mipVs && m_mipPs && useMips == 1u && IsMipGenSize(td.Width, td.Height) &&
+	                        m_mipGenBytes < kMaxMipGenBytes;
 	uint16_t bucketMips = useMips;
 	DXGI_FORMAT bucketFmt = td.Format;
 	if (wantMipGen) {
@@ -458,6 +469,7 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 	}
 	if (bucketId == TexArrayHandle::kInvalidBucket) {
 		const uint32_t maxBuckets = m_compact ? kMaxBucketsCompact : kMaxBuckets;
+		const uint64_t maxBytes   = m_compact ? kMaxPoolBytesCompact : kMaxPoolBytesDefault;
 		if (enforceBudget && m_frameGrows >= kMaxGrowsPerFrame) {
 			mc::DebugSessionRecordTexPoolEvent(5u);
 			return {};
@@ -472,16 +484,44 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 				break;
 			}
 		}
+		// When approaching the VRAM budget, reclaim any other idle empty buckets first (#256).
+		if (m_totalBytes >= maxBytes) {
+			bool reclaimedAny = false;
+			for (size_t i = 0; i < m_buckets.size(); ++i) {
+				if (i == recycleIdx) continue;
+				auto &cb = m_buckets[i];
+				if (cb.tex && cb.emptySinceFrame != 0u && cb.used > 0u && cb.freeSlices.size() >= cb.used) {
+					if (cb.srv) { cb.srv->Release(); cb.srv = nullptr; }
+					if (cb.tex) { cb.tex->Release(); cb.tex = nullptr; }
+					if (m_totalBytes >= cb.bytes) m_totalBytes -= cb.bytes; else m_totalBytes = 0;
+					if (cb.isMipGen) { if (m_mipGenBytes >= cb.bytes) m_mipGenBytes -= cb.bytes; else m_mipGenBytes = 0; }
+					cb.capacity = 0u; cb.used = 0u; cb.emptySinceFrame = 0u; cb.bytes = 0u; cb.isMipGen = false;
+					cb.freeSlices.clear();
+					reclaimedAny = true;
+				}
+			}
+			if (reclaimedAny) ++m_epoch;
+		}
+		const uint64_t recycleBytes = (recycleIdx != TexArrayHandle::kInvalidBucket) ? m_buckets[recycleIdx].bytes : 0ull;
+		if (m_totalBytes >= maxBytes + recycleBytes) {
+			mc::DebugSessionRecordTexPoolEvent(5u);
+			return {};
+		}
 		if (recycleIdx != TexArrayHandle::kInvalidBucket) {
 			Bucket &rb = m_buckets[recycleIdx];
 			Bucket fresh{};
 			fresh.key = bk;
+			fresh.isMipGen = wantMipGen;
 			if (!AllocBucket(fresh)) {
 				mc::DebugSessionRecordTexPoolEvent(7u);
 				return {};
 			}
+			if (m_totalBytes >= rb.bytes) m_totalBytes -= rb.bytes; else m_totalBytes = 0;
+			if (rb.isMipGen) { if (m_mipGenBytes >= rb.bytes) m_mipGenBytes -= rb.bytes; else m_mipGenBytes = 0; }
 			if (rb.srv) rb.srv->Release();
 			if (rb.tex) rb.tex->Release();
+			m_totalBytes += fresh.bytes;
+			if (fresh.isMipGen) m_mipGenBytes += fresh.bytes;
 			rb = std::move(fresh);
 			++m_frameGrows;
 			bucketId = recycleIdx;
@@ -492,10 +532,13 @@ TexArrayHandle TexArrayPool::ResolveOrUpload(ID3D11Texture2D *srcTex, uint64_t u
 			}
 			Bucket nb{};
 			nb.key = bk;
+			nb.isMipGen = wantMipGen;
 			if (!AllocBucket(nb)) {
 				mc::DebugSessionRecordTexPoolEvent(7u);
 				return {};
 			}
+			m_totalBytes += nb.bytes;
+			if (nb.isMipGen) m_mipGenBytes += nb.bytes;
 			++m_frameGrows;
 			bucketId = static_cast<uint16_t>(m_buckets.size());
 			m_buckets.push_back(std::move(nb));

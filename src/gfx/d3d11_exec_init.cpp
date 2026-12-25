@@ -98,7 +98,7 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	m_dev->CreateBuffer(&fzd, &fzs, &m_cbPsFogOff);
 	uint32_t adVid = 0u, adDid = 0u, adVramMb = 0u; bool adHybrid = false;
 	m_isVirtualGpu  = DetectVirtualWddmGpu(m_dev, hybridCheckFn, hybridCheckUser, adVid, adDid, adVramMb, m_adapterLuid, m_adapterHasOutputs, adHybrid);
-	if (AdapterNeedsTextureBackup(adVid, adVramMb)) EnableTextureBackup();
+	if (AdapterNeedsTextureBackup(adVid, adVramMb) || g_cfg.exclusiveFullscreen) EnableTextureBackup();
 	m_isHybridGpu.store(adHybrid, std::memory_order_relaxed);
 	m_adapterVid    = adVid; m_adapterVramMb = adVramMb; m_isAppleMetal = (adVid == 0x106Bu);
 	m_isDiscreteGpu = !m_isVirtualGpu && (adVramMb >= 1024u) && (m_dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0);
@@ -230,10 +230,9 @@ bool D3D11Executor::Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, HybridChec
 	                            IsModernIntelGen12Plus(adDid);
 	m_isLowEndIgpu = !m_isDiscreteGpu && !modernIntelGfx && (adVid == 0x8086u || adVramMb < 512u);
 	if (m_isLowEndIgpu) m_anisoTier = 0u;
-	// Intel 128 MB FL 11.1 iGPUs (Iris Xe / UHD) and low-VRAM AMD APUs hit 0x887A0020 TDR / 60-75ms AllocBucket
-	// stalls under 32-bit VA pressure when TexArrayPool allocates 256-512 slice buckets: force compact buckets on
-	// every non-discrete <=256 MB iGPU without disabling RetainedGpu or touching discrete FL 11.0 hardware GPUs.
-	const bool compactTexPool = m_isLowEndIgpu || (!m_isDiscreteGpu && adVramMb <= 256u);
+	// Force compact TexArrayPool buckets on low-end iGPUs and any <=1 GB VRAM GPU (e.g. GT 730 984 MB, #251)
+	// so 256-512 slice arrays and 8-10x BGRA8 mip expansion never oversubscribe VRAM into PCIe RAM.
+	const bool compactTexPool = m_isLowEndIgpu || (adVramMb > 0u && adVramMb <= 1024u);
 	const bool skipRetainedLegacyIntel = (adVid == 0x8086u && m_dev->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_1 && adVramMb <= 64u);
 	m_retainedReady = !IsD3d11UsingWineD3d() && !skipRetainedLegacyIntel &&
 	                  m_retained.Init(m_dev, m_ctx, m_isVirtualGpu || m_isAppleMetal, m_isLowEndIgpu, compactTexPool);

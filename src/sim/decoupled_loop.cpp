@@ -657,9 +657,12 @@ void DecoupledLoop::PaceBeforeTimerUpdate()
 		InstallSubtickEngine();
 
 	const uint32_t capFps = GetMaxFps();
-	const uint32_t effCfgSimHz = (g_cfg.cameraInterp || (capFps > 0u && g_cfg.simHz > capFps)) ? g_cfg.simHz : 0u;
+	const uint32_t effCfgSimHz = ResolveEffectiveSimHz(g_cfg.simHz, capFps, g_cfg.cameraInterp, SentinelEnv().hasAmazing);
 	uint32_t hz = 0u, presentStride = 0u;
 	ComputeSimPacing(effCfgSimHz, capFps, hz, presentStride);
+	// GTA:SA sniper bullet range degrades above 60 Hz (#314); keep simulation <=60 Hz while sniper is active (GPU Replay stays uncapped).
+	if (hz > 60u && presentStride == 0u && IsLocalPedUsingSniper())
+		hz = 60u;
 	// Never throttle ESC Pause Menu, login/fixed-camera screens, or open UI/cursor (chat/inventory/CEF/ImGui)
 	// down to low SimHz (e.g. 20 Hz) — keep menus & custom cursors buttery smooth while focused!
 	if (hz > 0u && presentStride == 0u && (capFps == 0u || capFps > hz) &&

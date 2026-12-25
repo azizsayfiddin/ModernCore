@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
+#include "core/config.h"
 #include "sim/subtick_policy.h"
 #include <cstdio>
 
@@ -31,6 +32,19 @@ int main()
 	bool ok = Overdue(18981, 4618, 18981, 4618);
 	ok &= Overdue(18981, 4618, 100, 400);
 	ok &= Overdue(20500, 2000, 20500, 2000);
+	// #259: CPU-bound crowd frames in the 12.5-15ms band (67-80 Hz) must also trigger overdue recovery.
+	ok &= Overdue(13500, 2000, 13500, 2000);
+	// #314: Sniper caps PedTick to 60 Hz; vehicle/swim caps to 100 Hz; on-foot stays uncapped.
+	ok &= ResolveEffectivePedHz(500u, false, false, true) == 60u;
+	ok &= ResolveEffectivePedHz(50u,  false, false, true) == 50u;
+	ok &= ResolveEffectivePedHz(500u, true,  false, false) == 100u;
+	ok &= ResolveEffectivePedHz(500u, false, true,  false) == 100u;
+	ok &= ResolveEffectivePedHz(500u, false, false, false) == 500u;
+	// #243: Amazing Online preserves SimHz cap when CameraInterp=0; non-Amazing stays 1:1 when cap >= simHz.
+	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, true) == 100u;
+	ok &= mc::ResolveEffectiveSimHz(100u, 240u, false, false) == 0u;
+	ok &= mc::ResolveEffectiveSimHz(100u, 240u, true,  false) == 100u;
+	ok &= mc::ResolveEffectiveSimHz(100u, 60u,  false, false) == 100u;
 	// Preserve explicit 20/100 pacing and a normal 100 Hz deadline.
 	auto low = DecideSubtickStep(104000, 110000, 150000, 100000, 1015, 10000, 50000, 1500, 350, 0, 7);
 	ok &= !low.dueForRender && low.waitTargetQpc == 110000;

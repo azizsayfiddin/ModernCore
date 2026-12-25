@@ -26,9 +26,10 @@ public:
 		       threading.DriverConcurrentCreates;
 	}
 
-	bool Start(ID3D11Device *dev)
+	bool Start(ID3D11Device *dev, unsigned budgetPages = 256u)
 	{
 		if (m_work || m_disabled.load(std::memory_order_acquire) || !dev || (dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
+		m_freePages = (budgetPages >= 64u) ? budgetPages : 256u;
 		m_work = CreateThreadpoolWork(&Fill, this, nullptr);
 		if (!m_work) return false;
 		m_device = dev;
@@ -49,15 +50,25 @@ public:
 	}
 
 	// [SimThread] A busy worker, empty bin or unsupported description uses normal creation.
+	static bool IsSupportedFormat(DXGI_FORMAT fmt)
+	{
+		return fmt == DXGI_FORMAT_BC1_UNORM || fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC3_UNORM ||
+		       fmt == DXGI_FORMAT_B8G8R8A8_UNORM || fmt == DXGI_FORMAT_B8G8R8X8_UNORM;
+	}
+
 	MapReserveResult Take(const D3D11_TEXTURE2D_DESC &td, ID3D11Texture2D *&tex, ID3D11ShaderResourceView *&srv,
 	                      ID3D11ShaderResourceView *&mip0)
 	{
 		if (!m_work || m_disabled.load(std::memory_order_acquire)) return MapReserveResult::Unavailable;
-		if (td.Format != DXGI_FORMAT_BC1_UNORM || td.BindFlags != D3D11_BIND_SHADER_RESOURCE ||
+		const bool isBc = (td.Format == DXGI_FORMAT_BC1_UNORM || td.Format == DXGI_FORMAT_BC2_UNORM ||
+		                   td.Format == DXGI_FORMAT_BC3_UNORM);
+		const bool bindOk = (td.BindFlags == D3D11_BIND_SHADER_RESOURCE) ||
+		                    (!isBc && td.BindFlags == (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET));
+		if (!IsSupportedFormat(td.Format) || !bindOk ||
 		    td.MiscFlags || td.Usage != D3D11_USAGE_DEFAULT ||
 		    td.ArraySize != 1 || td.CPUAccessFlags || td.SampleDesc.Count != 1 || td.SampleDesc.Quality ||
 		    !td.Width || !td.Height || td.Width > 512 || td.Height > 512 || !td.MipLevels ||
-		    ((td.Width | td.Height) & 3u)) return MapReserveResult::Unsupported;
+		    (isBc && ((td.Width | td.Height) & 3u))) return MapReserveResult::Unsupported;
 		if (!TryAcquireSRWLockExclusive(&m_lock)) return MapReserveResult::Contended;
 		const auto result = m_disabled.load(std::memory_order_acquire) ? MapReserveResult::Unavailable
 		                                                                : TakeLocked(td, tex, srv, mip0);
@@ -121,14 +132,17 @@ private:
 
 	static bool SameShape(const D3D11_TEXTURE2D_DESC &a, const D3D11_TEXTURE2D_DESC &b)
 	{
-		return a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels;
+		return a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels &&
+		       a.Format == b.Format && a.BindFlags == b.BindFlags;
 	}
 
 	static unsigned Pages(const D3D11_TEXTURE2D_DESC &td)
 	{
-		// Charge in 64 KiB chunks including room for BC1 mip levels and alignment.
-		const unsigned bytes = td.Width * td.Height / 2u;
-		return 1u + (bytes + (td.MipLevels > 1 ? bytes / 3u : 0)) / 65536u;
+		// Charge in 64 KiB chunks including room for mip levels and alignment across BC1/BC2/BC3/BGRA8.
+		unsigned bytes = td.Width * td.Height * 4u;
+		if (td.Format == DXGI_FORMAT_BC1_UNORM) bytes = (td.Width * td.Height) / 2u;
+		else if (td.Format == DXGI_FORMAT_BC2_UNORM || td.Format == DXGI_FORMAT_BC3_UNORM) bytes = td.Width * td.Height;
+		return 1u + (bytes + (td.MipLevels > 1 ? bytes / 3u : 0u)) / 65536u;
 	}
 
 	void Grow(Bin &bin, unsigned goal)

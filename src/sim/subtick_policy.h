@@ -127,6 +127,17 @@ inline bool IsSubtickTooHeavyForCpuBound(uint32_t targetSimHz, uint32_t effBaseH
 	return heavy && ((++heavySubProbe & 31u) != 0u);
 }
 
+// Caps local PedTick rate for GTA:SA physics subsystems sensitive to high tick rates:
+// - Sniper rifle (#314): vanilla bullet step loses hit range above 60 Hz.
+// - Vehicle / swimming: suspension & swim physics buzz/stumble above 100 Hz.
+inline constexpr uint32_t ResolveEffectivePedHz(uint32_t pedTickHz, bool vehicle,
+                                                bool swimming, bool sniper) noexcept
+{
+	if (sniper) return (pedTickHz > 60u) ? 60u : pedTickHz;
+	if (vehicle || swimming) return (pedTickHz > 100u) ? 100u : pedTickHz;
+	return pedTickHz;
+}
+
 // Advances the clock after a full frame and returns whether the next deadline is just a late player window.
 inline bool AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, uint32_t effBaseHz,
                                         uint32_t renderSubmitHz, int64_t qpcFreq,
@@ -137,8 +148,9 @@ inline bool AdvanceSubtickAfterFullIdle(bool modePedTick, uint32_t targetSimHz, 
 {
 	const bool heavySubTick = IsSubtickTooHeavyForCpuBound(
 		targetSimHz, effBaseHz, simInterval, renderInterval, lastFullIdleDurQpc, emaSubDurQpc, heavySubProbe);
+	// Engage overdue recovery at 1.25x (12.5ms at 100 Hz) so CPU-bound crowds (#259) recover before dropping into slow-mo.
 	if (!heavySubTick && modePedTick && lastFullIdleDurQpc > renderInterval &&
-	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 3LL) / 2LL)) {
+	    (targetSimHz > renderSubmitHz || lastFullIdleDurQpc >= (renderInterval * 5LL) / 4LL)) {
 		const int64_t cpuCapWin = (qpcFreq * ((targetSimHz > 100u) ? 12LL : 22LL)) / 1000LL;
 		const int64_t oneSubWin = minSafeTicks + ((emaSubDurQpc > 0) ? emaSubDurQpc : (simInterval / 4LL)) + renderHeadroom * 2LL;
 		// Keep a 2.0 ms floor on the overdue-frame subtick window so PedTick=1000 does not shrink wantWin below PedTick=500 (#206).

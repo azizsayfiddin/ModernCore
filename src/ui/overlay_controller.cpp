@@ -469,15 +469,26 @@ bool IsComboActiveNow(const uint32_t *vks, uint8_t count, uint32_t justPressedVk
 	return true;
 }
 
-// A binding like "M" or "SHIFT+M" is also a character, so while SA-MP input is open it belongs to the text.
+// Suppress non-function-key bindings (letters, DEL/INS/HOME/END, modifier chords) while chat, dialogs,
+// Arizona _chat.asi / CEF cursor, or GTA input lock is active (#327). Pure F1-F12 (e.g. default F12)
+// stays available over login dialogs and chat so the menu remains reachable.
+bool IsChatOrUiInputBlockingOpen()
+{
+	if (IsExternalUiActive() || IsGtaInputLocked()) return true;
+	if (g_gameHwnd && IsWindow(g_gameHwnd)) {
+		CURSORINFO ci{};
+		ci.cbSize = sizeof(ci);
+		if (GetCursorInfo(&ci) && ((ci.flags & CURSOR_SHOWING) != 0) && (ci.hCursor != nullptr))
+			return true;
+	}
+	return false;
+}
+
 bool IsTypingToggleCombo(const uint32_t *vks, uint8_t count)
 {
 	if (count == 0u || UiIsMenuOpen()) return false;
-	for (uint8_t i = 0u; i < count; ++i) {
-		if (vks[i] == VK_SHIFT) continue;
-		if ((MapVirtualKeyW(vks[i], MAPVK_VK_TO_CHAR) & 0x7FFFu) < 0x20u) return false;
-	}
-	return SampIsUiActive();
+	if (count == 1u && vks[0] >= VK_F1 && vks[0] <= VK_F12) return false;
+	return IsChatOrUiInputBlockingOpen();
 }
 
 void SetMenuOpen(bool open)

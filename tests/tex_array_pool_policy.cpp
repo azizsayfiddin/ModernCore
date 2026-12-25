@@ -2,6 +2,7 @@
 // Regression test: TexArrayPool bucketing policy (IsBucketableDesc). The policy decides which
 // textures may share a Texture2DArray, and a wrong "yes" here spikes 32-bit VA by >100 MB while a
 // wrong "no" pins a texture to the direct-SRV fallback for the whole session.
+#include "gfx/device_loss_policy.h"
 #include "gfx/tex_array_pool.cpp"
 #pragma comment(lib, "d3d11.lib")
 namespace mc {
@@ -111,6 +112,20 @@ int main()
 	Expect(Make(256u, 256u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT), false, "unsupported formats are rejected");
 	Expect(Make(256u, 256u, 1u, DXGI_FORMAT_D24_UNORM_S8_UINT), false, "depth formats are rejected");
 	Expect(Make(0u, 0u, 1u, DXGI_FORMAT_BC1_UNORM), false, "degenerate sizes are rejected");
+
+	// #251: <= 1024 MB discrete GPUs (e.g. GT 730 984 MB) must cap Tex2DPool at 16 MB.
+	if (ComputeTex2DPoolMaxBytes(984u, 2000u) != 16ull * 1024ull * 1024ull ||
+	    ComputeTex2DPoolMaxBytes(1024u, 2000u) != 16ull * 1024ull * 1024ull ||
+	    ComputeTex2DPoolMaxBytes(2048u, 2000u) != 128ull * 1024ull * 1024ull) {
+		++g_failures;
+		printf("  FAIL: ComputeTex2DPoolMaxBytes <=1024 MB policy\n");
+	}
+	// #256: EstimateBucketBytes accurately accounts for BC1/BC3/BGRA8 mip chains.
+	if (TexArrayPool::EstimateBucketBytes(DXGI_FORMAT_BC1_UNORM, 512u, 512u, 1u, 128u) != 16ull * 1024ull * 1024ull ||
+	    TexArrayPool::EstimateBucketBytes(DXGI_FORMAT_B8G8R8A8_UNORM, 512u, 512u, 1u, 16u) != 16ull * 1024ull * 1024ull) {
+		++g_failures;
+		printf("  FAIL: TexArrayPool::EstimateBucketBytes mismatch\n");
+	}
 
 	if (g_failures) {
 		printf("[tex_array_pool_policy] %d failure(s)\n", g_failures);

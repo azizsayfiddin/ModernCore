@@ -599,7 +599,7 @@ void D3D11Presenter::UpdateRenderFps(float frameExecMs, float presMs, int64_t no
 		vs.nowMs          = GetTickCount64();
 		vs.monHz          = m_displayRefreshHz;
 		vs.capFps         = curCap;
-		vs.effCfgSimHz    = (g_cfg.cameraInterp || (curCap > 0u && g_cfg.simHz > curCap)) ? g_cfg.simHz : 0u;
+		vs.effCfgSimHz    = ResolveEffectiveSimHz(g_cfg.simHz, curCap, g_cfg.cameraInterp, SentinelEnv().hasAmazing);
 		vs.renderFps      = fps;
 		vs.emaPresMs      = m_localEmaPresMs;
 		vs.emaPaceWaitMs  = m_localEmaPaceWaitMs;

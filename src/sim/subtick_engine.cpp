@@ -900,6 +900,24 @@ bool HasLocalPedSwimTask()
 	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+bool IsLocalPedUsingSniperImpl()
+{
+	__try {
+		const auto *camObj = reinterpret_cast<const uint8_t *>(kTheCameraObj);
+		const uint8_t active = camObj[0x059u];
+		if (active < 3u) {
+			const uint16_t mode = *reinterpret_cast<const uint16_t *>(camObj + 0x174u + static_cast<size_t>(active) * 0x238u + 0x00Cu);
+			if (mode == 7u) return true; // MODE_SNIPER
+		}
+		const uint8_t *ped = GetLocalPlayerPed();
+		if (!ped) return false;
+		const int8_t slot = *reinterpret_cast<const int8_t *>(ped + 0x718);
+		if (slot < 0 || slot >= 13) return false;
+		const uint32_t weapId = *reinterpret_cast<const uint32_t *>(ped + 0x5A0 + static_cast<size_t>(slot) * 0x1Cu);
+		return weapId == 34u; // WEAPON_SNIPERRIFLE
+	} __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 void SyncRwObjectRootLtm(void *rwObj)
 {
 	if (!rwObj || reinterpret_cast<uintptr_t>(rwObj) < 0x10000u) return;
@@ -1098,10 +1116,9 @@ void __cdecl HookedIdle(void *param)
 	const int64_t  now0 = QpcNow();
 	const uint32_t effBaseHz = ResolveSubtickBaseHz(simHz, capFps);
 	const bool wantDown = g_cfg.decoupledTick && (param != nullptr) && (simHz > 0u) && (capFps > 0u) && (simHz > capFps);
-	// Cap in-vehicle, vehicle-bed/roof contact & swimming physics subticks to <= 100 Hz: GTA:SA CAutomobile::ProcessSuspension +
-	// CPed::ProcessEntityCollision + FramerateVigilante buzz/stumble above 100 Hz (full PedTick resumes on foot!).
+	// Cap physics subticks for sniper (<=60 Hz, #314) and vehicle/swimming (<=100 Hz); full PedTick resumes on foot.
 	const bool vehicle = GetLocalOrContactVeh(GetLocalPlayerPed()) != nullptr;
-	const uint32_t effPedHz = (vehicle || IsLocalPedSwimmingOnFoot()) ? (std::min)(pedTickHz, 100u) : pedTickHz;
+	const uint32_t effPedHz = ResolveEffectivePedHz(pedTickHz, vehicle, IsLocalPedSwimmingOnFoot(), IsLocalPedUsingSniperImpl());
 	const float measHz = DecoupledLoop::Instance().MeasuredSimHz();
 	const bool streamGrace = CheckTeleportOrAreaStreamGrace(now0);
 	const bool canSubDown  = wantDown && !streamGrace && CanRunSubtickNow(false);
@@ -1368,6 +1385,7 @@ bool IsSubtickDownsampleActive() { return g_subtickDownsample.load(std::memory_o
 uint32_t GetSubtickRenderHz() { return g_subtickActive.load(std::memory_order_acquire) ? g_lastRenderSubmitHz.load(std::memory_order_acquire) : 0u; }
 uint32_t GetSubtickTargetHz() { return g_subtickActive.load(std::memory_order_acquire) ? g_lastTargetSimHz.load(std::memory_order_acquire) : 0u; }
 bool IsInSimOnlyTick() { return g_inSimOnlyTick.load(std::memory_order_acquire); }
+bool IsLocalPedUsingSniper() { return IsLocalPedUsingSniperImpl(); }
 int64_t ConsumeSubtickPaceSleepQpc() { const int64_t v = g_subtickPaceSleepQpc; g_subtickPaceSleepQpc = 0; return v; }
 bool IsSubtickExiting() { return g_subtickExiting.load(std::memory_order_acquire); }
 bool ConsumeSubtickExit() { return g_subtickExiting.exchange(false, std::memory_order_acq_rel); }

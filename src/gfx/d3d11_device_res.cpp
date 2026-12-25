@@ -161,7 +161,9 @@ HRESULT STDMETHODCALLTYPE ProxyD3D11Device9::CreateTexture(UINT w, UINT h, UINT 
 	const Tex2DPoolKey pkey{ w, h, mips, fi.texFmt, fi.srvFmt, td.BindFlags, td.MiscFlags, wantMip0 };
 	ID3D11Texture2D *tex = nullptr; ID3D11ShaderResourceView *srv = nullptr, *srvMip0 = nullptr;
 	const bool fromPool = poolable && AcquirePooledTex(pkey, tex, srv, srvMip0);
-	const bool candidate = !fromPool && poolable && fmt == D3DFMT_DXT1 && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
+	const bool reserveFmt = (fmt == D3DFMT_DXT1 || fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT5 ||
+	                         fmt == D3DFMT_A8R8G8B8 || fmt == D3DFMT_X8R8G8B8);
+	const bool candidate = !fromPool && poolable && reserveFmt && !(usage & ~D3DUSAGE_AUTOGENMIPMAP) &&
 	                       !pShared && __readfsdword(0x24u) == m_simThreadId;
 	const auto reserve = candidate ? m_mapReserve.Take(td, tex, srv, srvMip0) : MapReserveResult::Unavailable;
 	const bool prepared = reserve == MapReserveResult::Ready;

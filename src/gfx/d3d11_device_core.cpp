@@ -167,8 +167,10 @@ bool ProxyD3D11Device9::StartMapTextureReserve()
 {
 	auto *dev = m_presenter.Device();
 	// Reserve textures stay on the rendering adapter, including when another adapter presents them.
+	const uint32_t vramMb = m_presenter.AdapterVramMb();
+	const unsigned pages = (vramMb >= 3072u) ? 512u : 256u; // 32 MiB on >=3 GB GPUs for DXT1+DXT5+BGRA8 bursts (#258)
 	return MapTextureReserve::Supported(dev, SentinelEnv().hasArizona, m_presenter.IsVirtualGpu(),
-	                                    m_presenter.AdapterVramMb()) && m_mapReserve.Start(dev);
+	                                    vramMb) && m_mapReserve.Start(dev, pages);
 }
 
 bool ProxyD3D11Device9::CreateMainTargets(UINT w, UINT h)

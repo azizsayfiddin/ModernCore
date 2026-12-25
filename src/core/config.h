@@ -99,6 +99,17 @@ inline bool WantsCameraHooks(const Config &cfg)
 	return cfg.cameraInterp || cfg.rawInput1000Hz;
 }
 
+// Resolves effective SimHz before ComputeSimPacing:
+// - Normal SA-MP: CameraInterp=0 with cap <= simHz drops SimHz to 0 (true 1:1 FPS lockstep).
+// - Amazing Online (#243): never unpace SimHz above user's cap when CameraInterp=0 (avoids breaching 200 FPS ceiling).
+inline constexpr uint32_t ResolveEffectiveSimHz(uint32_t simHz, uint32_t capFps,
+                                                bool cameraInterp, bool hasAmazing) noexcept
+{
+	if (simHz == 0u) return 0u;
+	if (cameraInterp || (capFps > 0u && simHz > capFps) || hasAmazing) return simHz;
+	return 0u;
+}
+
 // Resolves Sim-to-Render pacing:
 // - cfgSimHz == 0: 1:1 True FPS (uncapped if capFps == 0, or exact 1:1 lock-step at capFps).
 // - cfgSimHz > 0: Sim always runs at user's exact cfgSimHz (e.g. /mc tick 500 + /mc fps 100 -> 500 Hz Sim / 100 FPS Render via QPC Present pacing).

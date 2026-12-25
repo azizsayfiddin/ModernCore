@@ -1082,36 +1082,6 @@ void D3D11Executor::UpdateGammaLut(const D3DGAMMARAMP &ramp)
 	m_ctx->UpdateSubresource(m_gammaLutTex, 0u, nullptr, rgba, 256u * 8u, 0u);
 }
 
-bool D3D11Executor::EnsureMsaaEdges(ID3D11ShaderResourceView *srcSrv)
-{
-	ID3D11Resource *res = nullptr;
-	srcSrv->GetResource(&res);
-	D3D11_TEXTURE2D_DESC sd{};
-	static_cast<ID3D11Texture2D *>(res)->GetDesc(&sd);
-	res->Release();
-	if (m_msaaEdgesSrv && m_msaaEdgesW == sd.Width && m_msaaEdgesH == sd.Height) return true;
-	ReleaseMsaaEdges();
-	D3D11_BLEND_DESC bd{};
-	bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
-	const D3D11_TEXTURE2D_DESC td{ sd.Width, sd.Height, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, { 1u, 0u }, D3D11_USAGE_DEFAULT,
-	                               D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0u, 0u };
-	if (FAILED(m_dev->CreateTexture2D(&td, nullptr, &m_msaaEdgesTex)) ||
-	    FAILED(m_dev->CreateRenderTargetView(m_msaaEdgesTex, nullptr, &m_msaaEdgesRtv)) ||
-	    FAILED(m_dev->CreateShaderResourceView(m_msaaEdgesTex, nullptr, &m_msaaEdgesSrv)) ||
-	    FAILED(m_dev->CreateBlendState(&bd, &m_msaaEdgesBlend))) { ReleaseMsaaEdges(); return false; }
-	m_msaaEdgesW = sd.Width; m_msaaEdgesH = sd.Height;
-	return true;
-}
-
-void D3D11Executor::ReleaseMsaaEdges()
-{
-	if (m_msaaEdgesSrv) { m_msaaEdgesSrv->Release(); m_msaaEdgesSrv = nullptr; }
-	if (m_msaaEdgesRtv) { m_msaaEdgesRtv->Release(); m_msaaEdgesRtv = nullptr; }
-	if (m_msaaEdgesTex) { m_msaaEdgesTex->Release(); m_msaaEdgesTex = nullptr; }
-	if (m_msaaEdgesBlend) { m_msaaEdgesBlend->Release(); m_msaaEdgesBlend = nullptr; }
-	m_msaaEdgesW = m_msaaEdgesH = 0u;
-}
-
 void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, UINT dstH,
                                      ID3D11ShaderResourceView *srcSrv, bool applyGamma, bool pointSample, bool resolveMsaa)
 {
@@ -1127,7 +1097,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->VSSetShader(m_shaders.vsBlit, nullptr, 0);
 	const bool useGamma = !resolveMsaa && applyGamma && m_shaders.psBlitGamma && m_gammaLutSrv;
 	if (useGamma && IsDebugSessionActive()) DebugSessionRecordBlitGamma();
-	ID3D11PixelShader *presentPs = resolveMsaa ? m_shaders.psMsaaEdges : useGamma
+	ID3D11PixelShader *presentPs = resolveMsaa ? m_shaders.psResolveMsaa : useGamma
 		? m_shaders.psBlitGamma
 		: (m_shaders.psBlitOpaque ? m_shaders.psBlitOpaque : m_shaders.psBlit);
 	m_ctx->PSSetShader(presentPs, nullptr, 0);
@@ -1139,19 +1109,7 @@ void D3D11Executor::BlitToBackbuffer(ID3D11RenderTargetView *dstRtv, UINT dstW, 
 	m_ctx->OMSetBlendState(m_blitBlend, bf, 0xFFFFFFFFu);
 	m_ctx->OMSetDepthStencilState(m_blitDs, 0);
 	m_ctx->RSSetState(m_blitRast);
-	const bool blur = resolveMsaa && EnsureMsaaEdges(srcSrv); // without it the per-pixel means alone are shown
-	if (blur) {
-		ID3D11RenderTargetView *both[2] = { dstRtv, m_msaaEdgesRtv };
-		m_ctx->OMSetRenderTargets(2, both, nullptr);
-	}
 	m_ctx->Draw(3, 0);
-	if (blur) {
-		m_ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
-		m_ctx->OMSetBlendState(m_msaaEdgesBlend, bf, 0xFFFFFFFFu);
-		m_ctx->PSSetShader(m_shaders.psResolveMsaa, nullptr, 0);
-		m_ctx->PSSetShaderResources(0, 1, &m_msaaEdgesSrv);
-		m_ctx->Draw(3, 0);
-	}
 	m_ctx->PSSetShaderResources(0, 2, nullSrv);
 	m_ctx->OMSetRenderTargets(m_curRtv ? 1u : 0u, m_curRtv ? &m_curRtv : nullptr, m_curDsv);
 	D3D11_VIEWPORT rvp{
@@ -1232,7 +1190,7 @@ void D3D11Executor::ReleaseSimColorSnapshots()
 {
 	auto rel = [](auto *&p) { if (p) { p->Release(); p = nullptr; } };
 	rel(m_simStartColor); rel(m_simEndColor); rel(m_msaaStretchSrv); rel(m_msaaStretchRtv); rel(m_msaaStretchTex);
-	ReleaseMsaaEdges(); rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
+	rel(m_resolveSrcSrv); rel(m_msaa2dSrv); rel(m_msaa2dRtv); rel(m_msaa2dTex);
 	m_simSnapW = m_simSnapH = m_msaaStretchW = m_msaaStretchH = m_msaa2dW = m_msaa2dH = 0u;
 	m_simSnapFmt = m_msaaStretchFmt = DXGI_FORMAT_UNKNOWN;
 	m_hasSimSnaps = false; m_lastResolvedMainSrv = nullptr;

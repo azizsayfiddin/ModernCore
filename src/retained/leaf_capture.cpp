@@ -866,11 +866,32 @@ bool TryCaptureSkinnedSeh(void *self, rw::RpAtomic *atomic)
 		if (g_dev->HasCustomShadersBound() &&
 		    !AreBoundShadersRwLeftovers(g_dev->BoundVertexShader(), g_dev->BoundPixelShader(),
 		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastVertexShader),
-		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader)))
+		                                *reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader))) {
+			static bool s_loggedSkinShd = false;
+			if (!s_loggedSkinShd) {
+				s_loggedSkinShd = true;
+				LogInfo("SkinCapture: native fallback (custom shader bound vs=%p/%p ps=%p/%p)",
+				        g_dev->BoundVertexShader(),
+				        reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastVertexShader)),
+				        g_dev->BoundPixelShader(),
+				        reinterpret_cast<const void *>(*reinterpret_cast<const uintptr_t *>(gta::kRwD3D9LastPixelShader)));
+			}
 			return false;
+		}
 		if (self) {
 			const auto *privData = *reinterpret_cast<const uintptr_t *const *>(static_cast<const uint8_t *>(self) + 0x14);
-			if (!AreSkinPipelineCallbacksStock(privData)) return false;
+			if (!AreSkinPipelineCallbacksStock(privData)) {
+				static bool s_loggedSkinCb = false;
+				if (!s_loggedSkinCb && privData) {
+					s_loggedSkinCb = true;
+					LogInfo("SkinCapture: native fallback (foreign RpSkin privData 0x%08X/0x%08X/0x%08X/0x%08X/0x%08X/0x%08X/0x%08X)",
+					        static_cast<unsigned>(privData[0]), static_cast<unsigned>(privData[1]),
+					        static_cast<unsigned>(privData[2]), static_cast<unsigned>(privData[3]),
+					        static_cast<unsigned>(privData[4]), static_cast<unsigned>(privData[5]),
+					        static_cast<unsigned>(privData[6]));
+				}
+				return false;
+			}
 		}
 		if (!atomic->geometry) return false;
 		static int32_t s_atmOff = 0, s_geomOff = 0;

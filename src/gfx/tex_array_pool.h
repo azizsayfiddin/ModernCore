@@ -55,6 +55,19 @@ public:
 	static constexpr uint32_t kMaxBuckets        = 256u;
 	static constexpr uint32_t kMaxBucketsCompact = 128u;
 	static constexpr uint32_t kMaxSlices         = 512u;
+	static constexpr uint64_t kMaxPoolBytesDefault = 512ull * 1024ull * 1024ull;
+	static constexpr uint64_t kMaxPoolBytesCompact = 128ull * 1024ull * 1024ull;
+	static constexpr uint64_t kMaxMipGenBytes      = 192ull * 1024ull * 1024ull;
+
+	static uint64_t EstimateBucketBytes(DXGI_FORMAT fmt, uint32_t w, uint32_t h, uint32_t mips, uint32_t cap) noexcept
+	{
+		const uint64_t px = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+		uint64_t lvl0 = px * 4ull;
+		if (fmt == DXGI_FORMAT_BC1_UNORM) lvl0 = (px + 1ull) / 2ull;
+		else if (fmt == DXGI_FORMAT_BC2_UNORM || fmt == DXGI_FORMAT_BC3_UNORM) lvl0 = px;
+		const uint64_t perSlice = (mips > 1u) ? (lvl0 + lvl0 / 3ull) : lvl0;
+		return perSlice * static_cast<uint64_t>(cap);
+	}
 
 	void Init(ID3D11Device *dev, ID3D11DeviceContext *ctx, bool compact = false);
 	void SetMipGenPipeline(ID3D11VertexShader *vs, ID3D11PixelShader *ps, ID3D11SamplerState *smp,
@@ -71,6 +84,8 @@ public:
 	ID3D11ShaderResourceView *BuildMippedCopy(ID3D11ShaderResourceView *srcSrv, uint32_t w, uint32_t h);
 
 	uint32_t                  BucketCount() const { return static_cast<uint32_t>(m_buckets.size()); }
+	uint64_t                  EstimatedBytes() const { return m_totalBytes; }
+	uint64_t                  EstimatedMipGenBytes() const { return m_mipGenBytes; }
 	ID3D11ShaderResourceView *BucketSrv(uint32_t bucketId) const;
 	uint32_t                  Epoch() const { return m_epoch; }
 
@@ -95,6 +110,8 @@ private:
 		uint32_t                  capacity        = 0;
 		uint32_t                  used            = 0;
 		uint32_t                  emptySinceFrame = 0;
+		uint64_t                  bytes           = 0;
+		bool                      isMipGen        = false;
 		std::vector<uint16_t>     freeSlices;
 	};
 
@@ -152,6 +169,8 @@ private:
 	uint32_t                               m_framePromotions = 0;
 	uint32_t                               m_frameGrows      = 0;
 	bool                                   m_compact         = false;
+	uint64_t                               m_totalBytes      = 0;
+	uint64_t                               m_mipGenBytes     = 0;
 	uint64_t                               m_lastKey         = 0;
 	uint32_t                               m_lastRev         = 0;
 	uint32_t                               m_lastValidMips   = 0xFFFFFFFFu;

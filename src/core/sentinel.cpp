@@ -131,8 +131,9 @@ void SentinelBootBegin()
 	g_env.isGta10US     = IsGta10US();
 	g_env.isLAA         = IsProcessLAA();
 	g_env.hasLocalD3D9  = HasLocalD3D9Dll();
+	// _chat.asi alone is used on Evolve RP / custom SA-MP builds too (#302); gate hasArizona on arizona.asi / core.asi.
 	g_env.hasArizona    = GetModuleHandleA("arizona.asi") != nullptr || FileExistsInExeDir("arizona.asi") ||
-	                      FileExistsInExeDir("core.asi") || FileExistsInExeDir("_chat.asi");
+	                      GetModuleHandleA("core.asi") != nullptr || FileExistsInExeDir("core.asi");
 	g_env.hasAmazing    = GetModuleHandleA("aggmain.asi") != nullptr || GetModuleHandleA("azmp.dll") != nullptr ||
 	                      GetModuleHandleA("_agghandling.asi") != nullptr || FileExistsInExeDir("aggmain.asi") ||
 	                      FileExistsInExeDir("azmp.dll");
