@@ -5,6 +5,7 @@
 #include "core/build_identity.h"
 #include "core/frame_spikes.h"
 #include "core/debug_diag.h"
+#include "core/sim_phase_average.h"
 #include "core/sim_tick_diagnostics.h"
 #include "core/stall_progress.h"
 #include "core/debug_session.h"
@@ -249,6 +250,20 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			}
 		}
 	}
+	static mc::SimPhaseAverage s_simPhases;
+	if (tick.active && has3DView) {
+		int64_t prevEnd = 0, begin = 0, end = 0;
+		float waitSlot = 0.0f;
+		g_activeDev->GetDebugSimPhaseQpc(prevEnd, begin, end, waitSlot);
+		if (prevEnd >= prevStartQpc && prevEnd <= begin && begin <= end && end <= presentStartQpc) {
+			const double msPerTick = 1000.0 / static_cast<double>(s_qpcFreq.QuadPart);
+			const float pace = loop.LastPaceMs(), beforeScene = static_cast<float>(static_cast<double>(begin - prevEnd) * msPerTick);
+			s_simPhases.Add({ tick.gapMs, beforeScene > pace ? beforeScene - pace : 0.0f,
+			                  static_cast<float>(static_cast<double>(end - begin) * msPerTick),
+			                  static_cast<float>(static_cast<double>(presentStartQpc - end) * msPerTick),
+			                  static_cast<float>(static_cast<double>(tick.presQpc) * msPerTick), pace });
+		}
+	}
 	if (g_activeDev && (g_lastTelMs == 0 || (now - g_lastTelMs) >= 1000u)) {
 		g_lastTelMs = now;
 		// The menu, chat commands and session overrides all end up here. A dragged slider gives one line per second.
@@ -274,6 +289,12 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 			mc::LogInfo("GPU_MEM: local=%u/%uMB shared=%u/%uMB over=%d", gpuMem.localUsed, gpuMem.localBudget,
 			            gpuMem.sharedUsed, gpuMem.sharedBudget, gpuMem.Over() ? 1 : 0);
 		g_lastStatMs = now;
+		mc::SimPhaseAverage::Phases avg{};
+		float avgHz = 0.0f;
+		if (s_simPhases.Take(loop.FullTickTargetHz(), now, avg, avgHz))
+			mc::LogInfo("SIM_SLOW: %.1fHz of %u, average tick=%.2fms game=%.2f scene=%.2f end2pre=%.2f pres=%.2f pace=%.2f pedTick=%u",
+			            avgHz, loop.FullTickTargetHz(), avg.tick, avg.game, avg.scene, avg.endToPresent, avg.present, avg.pace,
+			            mc::g_cfg.pedTickHz);
 		const double secs = static_cast<double>(dtMs) / 1000.0;
 		const uint32_t replays  = g_activeDev->TakeReplayCount();
 		const uint32_t presents = g_activeDev->TakePresentCount();
