@@ -150,7 +150,7 @@ public:
 
 	~ProxyID3DXFont()
 	{
-		ReleaseAtlas();
+		if (m_atlasTex) m_atlasTex->Release();
 		ReleaseDib();
 		if (m_fallbackFont) { DeleteObject(m_fallbackFont); m_fallbackFont = nullptr; }
 		if (m_real) m_real->Release();
@@ -185,7 +185,8 @@ public:
 
 	HRESULT STDMETHODCALLTYPE OnLostDevice() override
 	{
-		ReleaseAtlas();
+		// A loss callback can overlap a draw that still holds pointers into the glyph cache.
+		m_atlasInvalidated.store(true, std::memory_order_relaxed);
 		return m_real->OnLostDevice();
 	}
 	HRESULT STDMETHODCALLTYPE OnResetDevice() override
@@ -558,6 +559,10 @@ private:
 
 	INT DrawCachedW(void *pSprite, const wchar_t *str, int len, LPRECT rc, DWORD fmt, D3DCOLOR col)
 	{
+		if (m_atlasInvalidated.load(std::memory_order_relaxed) &&
+		    m_atlasInvalidated.exchange(false, std::memory_order_relaxed))
+			ReleaseAtlas();
+
 		// Handle single and multi-line ('\n'/'\r') text directly in our atlas; only tabs or real
 		// mnemonic underlines defer to native ID3DXFont.
 		const bool allowPrefix = (fmt & DT_NOPREFIX) == 0;
@@ -872,6 +877,7 @@ private:
 	int                                     m_dibW       = 0;
 	int                                     m_dibH       = 0;
 	uint32_t                                m_penX = 1, m_penY = 1, m_rowH = 0;
+	std::atomic<bool>                       m_atlasInvalidated{false}; // [Atomic: device loss callback -> draw]
 	std::unordered_map<wchar_t, GlyphInfo>  m_glyphs;
 	const GlyphInfo                        *m_fastAscii[128] = {};
 	const GlyphInfo                        *m_fastCyr[96]    = {};

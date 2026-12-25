@@ -12,7 +12,10 @@ struct TestTexture {
 	bool nullBits = false;
 	unsigned regionLocks = 0;
 	unsigned unlocks = 0;
-	void Release() {}
+	unsigned releases = 0;
+	void (*onUnlock)(void *) = nullptr;
+	void *onUnlockContext = nullptr;
+	void Release() { ++releases; }
 	HRESULT LockRect(UINT, D3DLOCKED_RECT *out, const RECT *rect, DWORD)
 	{
 		const bool full = rect->right == 1024;
@@ -22,7 +25,15 @@ struct TestTexture {
 		out->pBits = !full && nullBits ? nullptr : pixels.data() + rect->top * 1024 + rect->left;
 		return D3D_OK;
 	}
-	HRESULT UnlockRect(UINT) { ++unlocks; return unlockResult; }
+	HRESULT UnlockRect(UINT)
+	{
+		++unlocks;
+		if (const auto notify = onUnlock) {
+			onUnlock = nullptr;
+			notify(onUnlockContext);
+		}
+		return unlockResult;
+	}
 };
 
 struct TestDevice {
@@ -170,6 +181,18 @@ int main()
 		RECT drc{ 0, 0, 400, 200 };
 		font.DrawTextW(nullptr, L"Line1\nLine2", -1, &drc, DT_NOCLIP, 0xFFFFFFFFu);
 		check(!dev.scissorDisabled, "DrawCachedW must preserve caller D3DRS_SCISSORTESTENABLE");
+	}
+	{
+		const unsigned releases = tex.releases;
+		tex.onUnlockContext = &font;
+		tex.onUnlock = [](void *context) { static_cast<mc::gfx::ProxyID3DXFont *>(context)->OnLostDevice(); };
+		check(measure(L'Q') > 0 && !tex.onUnlock && tex.releases == releases,
+		      "device loss during a glyph upload must leave the in-use atlas alive");
+		check(SUCCEEDED(font.OnResetDevice()), "native font reset must succeed");
+		const unsigned uploads = tex.regionLocks;
+		check(measure(L'Q') > 0 && tex.releases == releases + 1 && tex.regionLocks == uploads + 1,
+		      "the next draw rebuilds the lost atlas and uploads the glyph again");
+		check(measure(L'Q') > 0 && tex.regionLocks == uploads + 1, "the rebuilt glyph must be cached");
 	}
 	// SEH containment prevents d3dx9_25.dll OOM NULL-deref crashes from taking down the game.
 	{
