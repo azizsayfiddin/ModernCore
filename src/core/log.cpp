@@ -300,6 +300,9 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 	if (hf != INVALID_HANDLE_VALUE) {
 		SetFilePointer(hf, 0, nullptr, FILE_END);
 		const CONTEXT &c = *ep->ContextRecord;
+		const unsigned faultAccess = exception.NumberParameters >= 1u &&
+			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
+			? static_cast<unsigned>(exception.ExceptionInformation[0]) : 0u;
 		const unsigned faultAddress = exception.NumberParameters >= 2u &&
 			(code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR)
 			? static_cast<unsigned>(exception.ExceptionInformation[1]) : 0u;
@@ -313,10 +316,10 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 		const int len = _snprintf_s(buffer.header, sizeof(buffer.header), _TRUNCATE,
 		                            "ModernCore 1.4 beta by Softik Inquisitor | tg: @softik_inquisitor - Crash Observer\r\n"
 		                            "Build=%s %s\r\n"
-		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu\r\n",
+		                            "Code=0x%08X EIP=%s Addr=0x%08X TID=%lu Flags=0x%08X Params=%lu Access=%u\r\n",
 		                            __DATE__, __TIME__, static_cast<unsigned>(code), buffer.location, faultAddress,
 		                            static_cast<unsigned long>(GetCurrentThreadId()),
-		                            static_cast<unsigned>(exception.ExceptionFlags), exception.NumberParameters);
+		                            static_cast<unsigned>(exception.ExceptionFlags), exception.NumberParameters, faultAccess);
 		// PrevLogPath rotates on every boot. Keep this trace with its title through offline retries.
 		CrashFiles files{hf};
 		if (reportable && g_cfg.telemetry) {
@@ -328,6 +331,34 @@ void RecordUnhandledCrash(EXCEPTION_POINTERS *ep)
 			}
 		}
 		WriteCrashStr(files, buffer.header, len);
+		{
+			MEMORY_BASIC_INFORMATION mbi{};
+			const bool hasMbi = VirtualQuery(reinterpret_cast<const void *>(static_cast<uintptr_t>(c.Eip)),
+			                                 &mbi, sizeof(mbi)) == sizeof(mbi);
+			uint8_t eb[16]{};
+			const bool hasBytes = SafeReadBytes(reinterpret_cast<const void *>(static_cast<uintptr_t>(c.Eip)),
+			                                    eb, sizeof(eb));
+			char eipDiag[256];
+			int dl = 0;
+			if (hasMbi) {
+				dl = _snprintf_s(eipDiag, sizeof(eipDiag), _TRUNCATE,
+				                 "EipMem: base=0x%08X alloc=0x%08X sz=0x%X st=0x%X prot=0x%X type=0x%X\r\n",
+				                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)),
+				                 static_cast<unsigned>(reinterpret_cast<uintptr_t>(mbi.AllocationBase)),
+				                 static_cast<unsigned>(mbi.RegionSize),
+				                 static_cast<unsigned>(mbi.State),
+				                 static_cast<unsigned>(mbi.Protect),
+				                 static_cast<unsigned>(mbi.Type));
+				if (dl > 0) WriteCrashStr(files, eipDiag, dl);
+			}
+			if (hasBytes) {
+				dl = _snprintf_s(eipDiag, sizeof(eipDiag), _TRUNCATE,
+				                 "EipBytes: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
+				                 eb[0], eb[1], eb[2], eb[3], eb[4], eb[5], eb[6], eb[7],
+				                 eb[8], eb[9], eb[10], eb[11], eb[12], eb[13], eb[14], eb[15]);
+				if (dl > 0) WriteCrashStr(files, eipDiag, dl);
+			}
+		}
 		WriteContextStackTrace(files, c);
 		WriteLifecycleRing(files);
 		if (files.pending != INVALID_HANDLE_VALUE) CloseHandle(files.pending);

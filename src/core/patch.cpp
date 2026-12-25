@@ -1081,56 +1081,69 @@ void ShutdownRxPipelineInitGuard()
 	g_rxPipeGuardOn = false;
 }
 
+namespace {
+
+// Vanilla RwD3D9DynamicVertexBufferCreate (0x007F5A36):
+//   8B 46 08  mov eax, [esi+8]
+//   50        push eax
+//   8B 08     mov ecx, [eax]   <-- NULL deref when TDR/OOM left node->vb == NULL
+//   FF 51 08  call [ecx+8]
+constexpr uint8_t kRwDynVbExpect[9] = { 0x8Bu, 0x46u, 0x08u, 0x50u, 0x8Bu, 0x08u, 0xFFu, 0x51u, 0x08u };
+uintptr_t         g_rwDynVbResumeAddr = gta::kRwD3D9DynVbReleaseSite + sizeof(kRwDynVbExpect);
+bool              g_rwDynVbGuardOn    = false;
+
+// Static .text guard (zero VirtualAlloc / zero RWX pages) matching HkRxPipelineCreateGuard.
+__declspec(naked) void HkRwDynVbNullGuard()
+{
+	__asm {
+		mov  eax, dword ptr [esi + 8]
+		test eax, eax
+		je   skip_release
+		mov  ecx, dword ptr [eax]
+		test ecx, ecx
+		je   skip_release
+		push eax
+		call dword ptr [ecx + 8]
+	skip_release:
+		jmp  dword ptr [g_rwDynVbResumeAddr]
+	}
+}
+
+} // namespace
+
 bool InstallRwDynVbNullGuardAt(uintptr_t site)
 {
-	// Vanilla RwD3D9DynamicVertexBufferCreate (0x007F5A36):
-	//   8B 46 08  mov eax, [esi+8]
-	//   50        push eax
-	//   8B 08     mov ecx, [eax]   <-- NULL deref when TDR/OOM left node->vb == NULL
-	//   FF 51 08  call [ecx+8]
-	static constexpr uint8_t kExpect[9] = { 0x8Bu, 0x46u, 0x08u, 0x50u, 0x8Bu, 0x08u, 0xFFu, 0x51u, 0x08u };
 	uint8_t cur[9]{};
 	if (!site || !SafeReadBytes(reinterpret_cast<const void *>(site), cur, sizeof(cur)))
 		return false;
-	if (memcmp(cur, kExpect, sizeof(kExpect)) != 0)
+	if (memcmp(cur, kRwDynVbExpect, sizeof(kRwDynVbExpect)) != 0)
 		return false;
 
-	constexpr size_t kTrampBytes = 32;
-	auto *tramp = reinterpret_cast<uint8_t *>(
-		VirtualAlloc(nullptr, kTrampBytes, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-	if (!tramp) return false;
-	memset(tramp, 0x90, kTrampBytes);
-	// mov eax,[esi+8]; test eax,eax; je +6; push eax; mov ecx,[eax]; call [ecx+8]; jmp site+9
-	static constexpr uint8_t kStub[13] = {
-		0x8Bu, 0x46u, 0x08u, // mov eax, [esi+8]
-		0x85u, 0xC0u,        // test eax, eax
-		0x74u, 0x06u,        // je skip_release
-		0x50u,               // push eax
-		0x8Bu, 0x08u,        // mov ecx, [eax]
-		0xFFu, 0x51u, 0x08u  // call [ecx+8]
-	};
-	memcpy(tramp, kStub, sizeof(kStub));
-	tramp[sizeof(kStub)] = 0xE9u;
-	const int32_t backRel = Rel32(reinterpret_cast<uintptr_t>(tramp + sizeof(kStub)), site + sizeof(kExpect));
-	memcpy(tramp + sizeof(kStub) + 1u, &backRel, 4);
-	FlushInstructionCache(GetCurrentProcess(), tramp, kTrampBytes);
-
+	g_rwDynVbResumeAddr = site + sizeof(kRwDynVbExpect);
 	uint8_t patch[9] = { 0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u, 0x90u };
-	const int32_t rel = Rel32(site, reinterpret_cast<uintptr_t>(tramp));
+	const int32_t rel = Rel32(site, reinterpret_cast<uintptr_t>(&HkRwDynVbNullGuard));
 	memcpy(patch + 1, &rel, 4);
-	if (!PatchBytes(site, kExpect, patch, sizeof(patch))) {
-		VirtualFree(tramp, 0, MEM_RELEASE);
-		return false;
-	}
-	return true;
+	return PatchBytes(site, kRwDynVbExpect, patch, sizeof(patch));
 }
 
 void InstallRwDynVbNullGuard()
 {
-	static std::atomic<bool> s_done{ false };
-	if (!IsGta10US() || s_done.exchange(true, std::memory_order_acq_rel)) return;
-	if (InstallRwDynVbNullGuardAt(gta::kRwD3D9DynVbReleaseSite))
-		LogInfo("RwDynVbNullGuard: armed at 0x%08X", static_cast<unsigned>(gta::kRwD3D9DynVbReleaseSite));
+	if (g_rwDynVbGuardOn || !IsGta10US()) return;
+	if (InstallRwDynVbNullGuardAt(gta::kRwD3D9DynVbReleaseSite)) {
+		g_rwDynVbGuardOn = true;
+		LogInfo("RwDynVbNullGuard: armed at 0x%08X -> 0x%08X",
+		        static_cast<unsigned>(gta::kRwD3D9DynVbReleaseSite),
+		        static_cast<unsigned>(reinterpret_cast<uintptr_t>(&HkRwDynVbNullGuard)));
+	}
+}
+
+void ShutdownRwDynVbNullGuard()
+{
+	if (!g_rwDynVbGuardOn) return;
+	uint8_t cur = 0;
+	if (SafeReadBytes(reinterpret_cast<const void *>(gta::kRwD3D9DynVbReleaseSite), &cur, 1) && cur == 0xE9u)
+		PatchBytes(gta::kRwD3D9DynVbReleaseSite, nullptr, kRwDynVbExpect, sizeof(kRwDynVbExpect));
+	g_rwDynVbGuardOn = false;
 }
 
 namespace {

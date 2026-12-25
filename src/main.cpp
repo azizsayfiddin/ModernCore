@@ -455,6 +455,7 @@ void RecordFontAtlasScreenAnchorBridge(float wx, float wy, float wz, float sx, f
 
 void OnMainDeviceReady(mc::gfx::ProxyD3D11Device9 *dev)
 {
+	mc::InstallRwDynVbNullGuard();
 	g_activeDev  = dev;
 	g_simWindow = {};
 	g_background.Reset();
@@ -557,7 +558,6 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 			mc::LogInfo("Config custom (default->yours): %s", custom);
 		mc::InstallModloaderExceptionGuard();
 		mc::InstallRxPipelineInitGuard();
-		mc::InstallRwDynVbNullGuard();
 		mc::InstallPassiveCrashObserver();
 		mc::RecordLifecycle(mc::LifecycleEvent::Boot);
 		mc::SentinelBootBegin();
@@ -597,6 +597,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved)
 		mc::retained::ShutdownLeafCapture();
 		mc::gfx::ShutdownD3D9Bridge();
 		mc::ShutdownSupersededPluginGuard();
+		mc::ShutdownRwDynVbNullGuard();
 		mc::ShutdownRxPipelineInitGuard();
 		mc::SentinelShutdown();
 		mc::LogShutdown();

@@ -65,6 +65,7 @@ void ShutdownRxPipelineInitGuard();
 // Guards RwD3D9DynamicVertexBufferCreate (0x007F5A36) against NULL node->vb->Release() after TDR/OOM.
 bool InstallRwDynVbNullGuardAt(uintptr_t site);
 void InstallRwDynVbNullGuard();
+void ShutdownRwDynVbNullGuard();
 
 // Cleanly skips superseded standalone plugins (ModernFpsBoost, ModernDisplay, ModernTick) already built into ModernCore.
 void InstallSupersededPluginGuard();

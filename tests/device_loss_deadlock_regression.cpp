@@ -131,7 +131,13 @@ void TestRwDynVbNullGuard()
 	fn(&nullNode);
 	Check(nullNode.vb == nullptr, "NULL vb node handled cleanly without AV");
 
-	// 2. Live vb must still have its COM Release() (vtable+8) called and cleared to nullptr.
+	// 2. Non-null vb with NULL vtable pointer must also skip Release() cleanly.
+	FakeVbCom nullVtblCom{ nullptr, 0 };
+	FakeDynNode nullVtblNode{ 64u, 0u, &nullVtblCom };
+	fn(&nullVtblNode);
+	Check(nullVtblNode.vb == nullptr, "NULL vtable vb node handled cleanly without AV");
+
+	// 3. Live vb must still have its COM Release() (vtable+8) called and cleared to nullptr.
 	void *vtbl[3] = { nullptr, nullptr, reinterpret_cast<void *>(&FakeVbRelease) };
 	FakeVbCom com{ vtbl, 0 };
 	FakeDynNode liveNode{ 64u, 0u, &com };
