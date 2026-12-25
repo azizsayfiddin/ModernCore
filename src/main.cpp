@@ -15,6 +15,7 @@
 #include "core/job_system.h"
 #include "core/log.h"
 #include "core/patch.h"
+#include "core/recent_load.h"
 #include "core/samp_detect.h"
 #include "core/sentinel.h"
 #include "core/telemetry.h"
@@ -137,6 +138,8 @@ void PublishSimViewToCamera(const D3DMATRIX &simView, const D3DMATRIX &simProj, 
 	const bool focused = g_activeDev && g_activeDev->LastFocused();
 	const auto prevStartQpc = g_simWindow.lastQpc;
 	const auto tick = g_simWindow.Advance(mc::Diag(), presentStartQpc, s_qpcFreq.QuadPart, focused);
+	mc::g_recentLoad.Add(now, tick.texCrCnt, static_cast<uint32_t>(tick.texCrQpc * 1000000ull / static_cast<uint64_t>(s_qpcFreq.QuadPart)),
+	                     tick.readbacks, static_cast<uint32_t>(tick.gapMs));
 	if (tick.longGap && (tick.wasFocused || focused)) {
 		const auto progress = mc::g_stallProgress.Sample(now);
 		mc::LogInfo("SIM_GAP: dt=%.1fms frame=%llu focus=%d->%d has3D=%d rtAgeMs=%d returnAgeMs=%d acceptedAgeMs=%d frameLo31=%u replay=%d",

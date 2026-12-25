@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Softik Inquisitor (https://t.me/softik_inquisitor). SPDX-License-Identifier: CC-BY-NC-SA-4.0 (see LICENSE).
 #include "d3d11_presenter.h"
+#include "gpu_memory.h"
 #include "live_res_snapshot.h"
 #include "swapchain_transition.h"
 #include "../core/debug_activity.h"
@@ -13,6 +14,7 @@
 #include "../core/issue_reporter.h"
 #include "../core/log.h"
 #include "../core/patch.h"
+#include "../core/recent_load.h"
 #include "../core/local_live_pose_iface.h"
 #include "../core/sentinel.h"
 #include "../core/telemetry.h"
@@ -36,6 +38,19 @@ int64_t ReadbackQpc()
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
 	return now.QuadPart;
+}
+
+// The state a driver reset is usually blamed on. The adapter still answers after its device is gone.
+void LogLoadBeforeDeviceLoss(ID3D11Device *device)
+{
+	const GpuMemorySample mem = QueryGpuMemory(device);
+	const uint32_t now = GetTickCount();
+	const auto last = g_recentLoad.Sum(now, 2u), window = g_recentLoad.Sum(now, 6u);
+	LogInfo("DEVICE_LOSS_LOAD: last 1-2s creates=%u(%.1fms) rb=%u worstTick=%ums | last 5-6s creates=%u(%.1fms) rb=%u worstTick=%ums | "
+	        "VA=%uMB gpuLocal=%u/%uMB gpuShared=%u/%uMB",
+	        last.creates, last.createUs / 1000.0, last.readbacks, last.worstTickMs,
+	        window.creates, window.createUs / 1000.0, window.readbacks, window.worstTickMs, SentinelQueryFreeVaMB(),
+	        mem.localUsedMb, mem.localBudgetMb, mem.sharedUsedMb, mem.sharedBudgetMb);
 }
 
 } // namespace
@@ -850,6 +865,7 @@ void D3D11Presenter::HandleDeviceLoss(const char *source, HRESULT hr, HRESULT re
 	AcquireSRWLockExclusive(&m_lossLock);
 	canRecover = m_lossState.RecordDeviceLossOnce(GetTickCount64());
 	ReleaseSRWLockExclusive(&m_lossLock);
+	LogLoadBeforeDeviceLoss(m_dev);
 	if (FAILED(hr))
 		LogError("D3D11Presenter: %s device lost (hr=0x%08X, reason=0x%08X, recovery=%d)",
 		         source, static_cast<unsigned>(hr), static_cast<unsigned>(reason), canRecover ? 1 : 0);
